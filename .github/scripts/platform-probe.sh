@@ -136,6 +136,34 @@ if [ -x "${F128}/bin/MEDUSA_buddy_doubles_f128" ]; then
         fi' _ "${F128}/bin/MEDUSA_buddy_doubles_f128" "${QM}"
 fi
 
+# SoftFloat f128 (#49) has no CMake build yet: on macOS, where it is what f128
+# runs on, and in the Linux job that sets SOFTFLOAT_PROBE=1 it is built and
+# tested with the Makefile (which needs make init and make init-softfloat):
+# the leaf's own helpers and printing, the unit suite, the Grover matrix and the
+# circuits, and - on Linux, where native binary128 builds next to it - the same
+# results as native f128, digit for digit.
+if [ "${SOFTFLOAT_PROBE:-}" = 1 ] || [ "$(uname -s)" = Darwin ]; then
+    MK=(make -j"${JOBS}" SOFTFLOAT=1)
+    if step build-sf128 "${MK[@]}" buddy_doubles LEAF_FLOAT_TYPE=3; then
+        step softfloat-unit "${MK[@]}" test-unit-softfloat
+        # test_unit_api has one name for every leaf type; never reuse another's.
+        step unit-sf128 bash -c 'rm -f test_unit_api && "$@" test_unit_api LEAF_FLOAT_TYPE=3 && ./test_unit_api' _ "${MK[@]}"
+        step grover-sf128 "${MK[@]}" test-grover-f128
+        step circuits-sf128 env MEDUSA_BIN=./MEDUSA_buddy_doubles_f128 bash tests/test_circuits.sh
+        if [ "$(uname -s)" = Linux ]; then
+            cp ./MEDUSA_buddy_doubles_f128 ./MEDUSA_softfloat_f128
+            if step build-f128-native make -j"${JOBS}" SOFTFLOAT=0 buddy_doubles LEAF_FLOAT_TYPE=3; then
+                step softfloat-vs-native bash tests/test_softfloat_vs_native.sh \
+                    ./MEDUSA_softfloat_f128 ./MEDUSA_buddy_doubles_f128
+            else
+                skip softfloat-vs-native
+            fi
+        fi
+    else
+        skip softfloat-unit; skip unit-sf128; skip grover-sf128; skip circuits-sf128
+    fi
+fi
+
 {
     cc="${CC:-cc}"   # what CMake picks without CC
     ldbl=$("${cc}" -dM -E -x c /dev/null 2>/dev/null | awk '$2 == "__LDBL_MANT_DIG__" { print $3 }')
@@ -158,8 +186,11 @@ fi
     fi
     echo "| leaf | build | unit | grover | circuits |"
     echo "|---|---|---|---|---|"
-    for s in f32 f64 f80 f128 gmp; do
+    for s in f32 f64 f80 f128 sf128 gmp; do
+        # SoftFloat f128: only where the probe built it.
+        if [ "${s}" = sf128 ] && [[ " ${names[*]} " != *" build-sf128 "* ]]; then continue; fi
         row="| ${s}"
+        [ "${s}" = sf128 ] && row="| f128 (SoftFloat, Makefile)"
         # f80 is whatever `long double` is: x87 80-bit extended only on x86.
         [ "${s}" = f80 ] && row+=" (${f80_note})"
         row+=" "
@@ -172,6 +203,8 @@ fi
     done
     for i in "${!names[@]}"; do
         [ "${names[$i]}" = no-libquadmath-f128 ] && { echo; echo "f128 binary free of libquadmath: ${results[$i]}"; }
+        [ "${names[$i]}" = softfloat-unit ] && { echo; echo "SoftFloat helpers and printing (test-unit-softfloat): ${results[$i]}"; }
+        [ "${names[$i]}" = softfloat-vs-native ] && { echo; echo "SoftFloat f128 = native f128, digit for digit: ${results[$i]}"; }
     done
     echo
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
