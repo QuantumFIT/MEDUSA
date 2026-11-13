@@ -142,6 +142,13 @@ SOFTFLOAT_REPO   := https://github.com/ucb-bar/berkeley-softfloat-3.git
 SOFTFLOAT_COMMIT := a0c6494cdc11865811dec815d5c0049fba9d82a8
 SOFTFLOAT_DIR    := $(LIB_DIR)/softfloat
 SOFTFLOAT_LIB    := $(SOFTFLOAT_DIR)/build/Linux-x86_64-GCC/softfloat.a
+# Its state (exception flags, rounding mode) is thread-local, for Sylvan's
+# worker threads: leaf_f128_soft.h declares it so, and the library must be
+# built to match. The stamp marks a library built that way by init-softfloat;
+# one built before is not, and gets the hint below instead of a link error.
+SOFTFLOAT_OPTS   := -DSOFTFLOAT_ROUND_ODD -DINLINE_LEVEL=5 -DSOFTFLOAT_FAST_DIV32TO16 \
+                    -DSOFTFLOAT_FAST_DIV64TO32 -DTHREAD_LOCAL=_Thread_local
+SOFTFLOAT_STAMP  := $(SOFTFLOAT_DIR)/.medusa-thread-local
 
 # Fat LTO objects carry ordinary code beside the IR, so an LTO=0 link can reuse
 # them. Only where the compiler accepts the flag: Apple clang rejects it, but
@@ -216,16 +223,17 @@ else ifeq ($(LEAF_FLOAT_TYPE), 3)
     # a missing library stops the build with the hint below before any
     # compile fails on a missing softfloat.h.
     F128_LIBS := $(SOFTFLOAT_LIB)
-    F128_DEPS := $(SOFTFLOAT_LIB)
+    F128_DEPS := $(SOFTFLOAT_STAMP)
   else
     # Without glibc's *f128 functions (musl, FreeBSD, macOS on x86_64 with GCC)
-    # the leaf header falls back to GCC's libquadmath; link it only then. Asked
-    # with the build's own flags, so a --sysroot (another glibc) counts.
+    # the leaf header falls back to GCC's libquadmath; link it only then, and
+    # only into the float binaries (F128_LIBS, like SoftFloat's library).
+    # Asked with the build's own flags, so a --sysroot (another glibc) counts.
     F128_USES_LIBQUADMATH := $(shell printf '\043include "leaf_primitive_double.h"\n\043ifdef LEAF_QUAD_LIBQUADMATH\nMEDUSA_F128_LIBQUADMATH\n\043endif\n' \
         | $(CC) $(CPPFLAGS) $(CFLAGS) -E -P -DLEAF_FLOAT_TYPE=3 -Isrc/interface_implementations/leaf_primitives -x c - 2>/dev/null \
         | grep -c MEDUSA_F128_LIBQUADMATH)
     ifneq ($(F128_USES_LIBQUADMATH),0)
-      CLIBS += -lquadmath
+      F128_LIBS := -lquadmath
     endif
   endif
 else
@@ -237,8 +245,8 @@ endif
 CLIBS += -lstdc++
 CLIBS_DOUBLES := $(CLIBS) $(F128_LIBS)
 
-# The GMP binaries never use the f128 leaf, so they do not link the libquadmath
-# that an f128 build without glibc's *f128 adds above.
+# The GMP binaries never use the f128 leaf: F128_LIBS (SoftFloat, or the
+# libquadmath fallback) is not in CLIBS, and the filter keeps it that way.
 CLIBS_GMP := $(filter-out -lquadmath,$(CLIBS))
 
 # ==============================================================================
@@ -705,7 +713,7 @@ $(TEST_SIMERR_BIN): $(TEST_SIMERR_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
 	    -include $(LEAF_PRIM_DIR)/leaf_primitive_double.h \
 	    -include $(BACKENDS_DIR)/interface_motobuddy.h \
 	    -o $@ $(TEST_SIMERR_SRC) $(TEST_UNIT_OBJS) \
-	    $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a $(CLIBS)
+	    $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a $(CLIBS_DOUBLES)
 
 test-sim-errors:
 	$(MAKE) $(TEST_SIMERR_BIN) LEAF_FLOAT_TYPE=3
@@ -1155,10 +1163,12 @@ init-softfloat:
 	rm -rf $(SOFTFLOAT_DIR)
 	git clone -q $(SOFTFLOAT_REPO) $(SOFTFLOAT_DIR)
 	git -C $(SOFTFLOAT_DIR) checkout -q $(SOFTFLOAT_COMMIT)
-	$(MAKE) -C $(dir $(SOFTFLOAT_LIB)) SPECIALIZE_TYPE=8086-SSE
+	$(MAKE) -C $(dir $(SOFTFLOAT_LIB)) SPECIALIZE_TYPE=8086-SSE SOFTFLOAT_OPTS="$(SOFTFLOAT_OPTS)"
+	touch $(SOFTFLOAT_STAMP)
 
-$(SOFTFLOAT_LIB):
-	@echo >&2 "error: f128 with SOFTFLOAT=1 needs SoftFloat. Run: make init-softfloat"; exit 1
+$(SOFTFLOAT_STAMP):
+	@echo >&2 "error: f128 with SOFTFLOAT=1 needs SoftFloat, built with thread-local state" \
+	          "(a lib/softfloat from before that is not). Run: make init-softfloat"; exit 1
 
 init-motobuddy: make-motobuddy
 	mkdir -p $(LIB_DIR) && rm -rf $(LIB_DIR)/MoToBuddy && mv MoToBuddy $(LIB_DIR)
