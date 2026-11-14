@@ -150,7 +150,18 @@ if [ "${SOFTFLOAT_PROBE:-}" = 1 ] || [ "$(uname -s)" = Darwin ]; then
         step unit-sf128 bash -c 'rm -f test_unit_api && "$@" test_unit_api LEAF_FLOAT_TYPE=3 && ./test_unit_api' _ "${MK[@]}"
         step grover-sf128 "${MK[@]}" test-grover-f128
         step circuits-sf128 env MEDUSA_BIN=./MEDUSA_buddy_doubles_f128 bash tests/test_circuits.sh
-        if [ "$(uname -s)" = Linux ]; then
+        # Native f128 needs __float128 with glibc's *f128 functions or
+        # libquadmath, or a 128-bit long double; elsewhere the header stops it
+        # with an #error, and there is nothing to compare against.
+        native_f128=0
+        printf '#include "leaf_primitive_double.h"\n' \
+            | "${CC:-gcc}" -fsyntax-only -DLEAF_FLOAT_TYPE=3 \
+                  -I src/interface_implementations/leaf_primitives -x c - 2> /dev/null \
+            && native_f128=1
+        if [ "$(uname -s)" = Linux ] && [ "${native_f128}" = 0 ]; then
+            echo "native f128 cannot be built here: no SoftFloat comparison"
+            skip build-f128-native; skip softfloat-vs-native
+        elif [ "$(uname -s)" = Linux ]; then
             cp ./MEDUSA_buddy_doubles_f128 ./MEDUSA_softfloat_f128
             if step build-f128-native make -j"${JOBS}" SOFTFLOAT=0 buddy_doubles LEAF_FLOAT_TYPE=3; then
                 step softfloat-vs-native bash tests/test_softfloat_vs_native.sh \
