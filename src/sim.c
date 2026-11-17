@@ -1039,8 +1039,13 @@ void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
     double random;
     prob_t p_qt_is_one;
     prob_t norm_coef;
+    /* curr_state is the classical register, as reported; qubit_state what
+     * measure reads: the outcomes so far per qubit. They differ whenever a
+     * qubit is measured into a bit of another index. */
     char curr_state[n+1];
+    char qubit_state[n+1];
     curr_state[n] = '\0';
+    qubit_state[n] = '\0';
     int curr_ct;
     uint64_t rng = seed;
 
@@ -1056,6 +1061,7 @@ void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
         norm_coef = PROB_ONE;
         for (int j=0; j < n; j++) {
             curr_state[j] = NOT_MEASURED_CHAR;
+            qubit_state[j] = NOT_MEASURED_CHAR;
         }
 
         for (int j=0; j < n; j++) {
@@ -1064,7 +1070,7 @@ void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
                 continue;
             }
 
-            p_qt_is_one = PROB_MUL(PROB_MUL(measure(&circ, j, curr_state, n), norm_coef), norm_coef);
+            p_qt_is_one = PROB_MUL(PROB_MUL(measure(&circ, j, qubit_state, n), norm_coef), norm_coef);
             assert(PROB_LE(p_qt_is_one, PROB_FROM_D(1 + EPSILON))
                    && PROB_LE(PROB_FROM_D(0 - EPSILON), p_qt_is_one));
             // round
@@ -1075,11 +1081,13 @@ void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
             random = uniform01(&rng);
             if (PROB_D_LT(random, p_qt_is_one)) {
                 curr_state[curr_ct] = '1';
+                qubit_state[j] = '1';
                 assert(!PROB_EQ(p_qt_is_one, PROB_ZERO));
                 norm_coef = PROB_MUL_SQRT_D(norm_coef, PROB_DIV(PROB_ONE, p_qt_is_one));
             }
             else {
                 curr_state[curr_ct] = '0';
+                qubit_state[j] = '0';
                 assert(!PROB_EQ(p_qt_is_one, PROB_ONE));
                 norm_coef = PROB_MUL_SQRT_D(norm_coef, PROB_DIV(PROB_ONE, PROB_SUB(PROB_ONE, p_qt_is_one)));
             }
