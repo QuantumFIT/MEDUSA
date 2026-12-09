@@ -31,6 +31,7 @@ import shlex
 import subprocess  # nosec B404
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 # -Wall -Wextra on top of the release optimisation level: several warnings
 # (maybe-uninitialized, for one) only appear with the optimiser on. LTO is off
@@ -218,8 +219,12 @@ def compile_commands(make_args):
 
 
 def collect_cppcheck(out):
-    findings = []
-    seen = set()
+    """Replays each variant's compile commands through cppcheck.
+
+    The units are independent cppcheck runs, so they run in parallel, one per
+    CPU; their results are then read in a fixed order (variant, then unit), so
+    the report and the first failure reported do not depend on timing.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         # cppcheck does not read the system headers (missingIncludeSystem is
         # suppressed), so the f128 leaf header's __has_include(<quadmath.h>)
@@ -229,6 +234,8 @@ def collect_cppcheck(out):
         stubs = os.path.join(tmp, "stubs")
         os.mkdir(stubs)
         open(os.path.join(stubs, "quadmath.h"), "w", encoding="utf-8").close()
+        jobs = []                                   # (src, lang, cppcheck command)
+        seen = set()
         for make_args in CPPCHECK_VARIANTS:
             units = compile_commands(make_args)
             if not units:
@@ -239,8 +246,9 @@ def collect_cppcheck(out):
                     continue
                 seen.add(key)
                 # cppcheck honours only one --include, so the force-included
-                # headers go through one prelude.
-                prelude = os.path.join(tmp, "prelude.h")
+                # headers go through one prelude, one per unit as they run
+                # at the same time.
+                prelude = os.path.join(tmp, f"prelude-{len(jobs)}.h")
                 with open(prelude, "w", encoding="utf-8") as f:
                     f.writelines(f'#include "{os.path.abspath(inc)}"\n' for inc in includes)
                 std = ["--language=c++", "--std=c++17"] if lang == "c++" else ["--language=c", "--std=c11"]
@@ -252,23 +260,33 @@ def collect_cppcheck(out):
                        "--template={file}:{line}:{column}:{severity}:{id}:{message}", *flags,
                        # after the build's own -I, as the system headers come
                        f"-I{stubs}", src]
-                res = run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-                # Without --error-exitcode, cppcheck exits 0 whatever it finds,
-                # so anything else means it did not run to the end - and a
-                # partial report would make the comparison pass on findings it
-                # never saw. The same goes for a file it gave up on.
-                if res.returncode != 0:
-                    sys.exit(f"cppcheck failed on {src} ({res.returncode}):\n{res.stderr}")
-                for line in res.stderr.splitlines():
-                    m = CPPCHECK_LINE.match(line)
-                    if not m:
-                        continue
-                    if m["id"] in CPPCHECK_ABORTS:
-                        sys.exit(f"cppcheck could not analyse {src} ({lang}): {line}")
-                    path = norm_path(m["file"])
-                    if path.startswith(THIRD_PARTY):
-                        continue
-                    findings.append((path, m["loc"], f"{m['sev']}:{m['id']}", norm_msg(m["msg"])))
+                jobs.append((src, lang, cmd))
+
+        def analyse(job):
+            return run(job[2], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+
+        # map() yields the results in the order of jobs, whatever finishes first.
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
+            results = list(pool.map(analyse, jobs))
+
+    findings = []
+    for (src, lang, _), res in zip(jobs, results):
+        # Without --error-exitcode, cppcheck exits 0 whatever it finds, so
+        # anything else means it did not run to the end - and a partial report
+        # would make the comparison pass on findings it never saw. The same
+        # goes for a file it gave up on.
+        if res.returncode != 0:
+            sys.exit(f"cppcheck failed on {src} ({res.returncode}):\n{res.stderr}")
+        for line in res.stderr.splitlines():
+            m = CPPCHECK_LINE.match(line)
+            if not m:
+                continue
+            if m["id"] in CPPCHECK_ABORTS:
+                sys.exit(f"cppcheck could not analyse {src} ({lang}): {line}")
+            path = norm_path(m["file"])
+            if path.startswith(THIRD_PARTY):
+                continue
+            findings.append((path, m["loc"], f"{m['sev']}:{m['id']}", norm_msg(m["msg"])))
     write(findings, out)
 
 

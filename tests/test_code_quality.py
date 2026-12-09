@@ -14,7 +14,8 @@ here, without the tools it drives: `run` - the only place it starts a process
   failing, cppcheck stopping or giving up on a file, shellcheck unable to
   read or parse a file;
 - cppcheck replays C and C++ compile commands, each unit once, in its own
-  language; third-party code is left out of every check;
+  language, the units in parallel but read in a fixed order; third-party code
+  is left out of every check;
 - what is built: both BDD packages (MoToBuddy and Sylvan), every leaf type;
 - the base a change is compared against, for each event.
 
@@ -26,6 +27,8 @@ import io
 import os
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -313,6 +316,43 @@ class Collectors(InTempDir):
         # the stand-in <quadmath.h> directory, after the build's own -I
         stubs = [a for a in runs["src/a.c"] if a.startswith("-I") and a.endswith("stubs")]
         self.assertEqual(len(stubs), 1)
+
+    def test_cppcheck_units_run_in_parallel(self):
+        # Both cppcheck runs must be in progress at once to pass the barrier;
+        # run one after the other, the first waits alone and the barrier breaks.
+        barrier = threading.Barrier(2, timeout=5)
+        base = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\ngcc -c src/b.c -o b.o\n")),
+                        (["cppcheck"], done(0))])
+
+        def fake(cmd, check=False, **kw):
+            if cmd[0] == "cppcheck":
+                barrier.wait()
+            return base(cmd, check, **kw)
+        with mock.patch.object(cq.os, "cpu_count", return_value=4):
+            self.collect(cq.collect_cppcheck, fake, "c.txt")
+        self.assertEqual(cq.read("c.txt"), {})
+
+    def test_cppcheck_each_unit_has_its_own_prelude(self):
+        out = "gcc -include src/x.h -c src/a.c -o a.o\ngcc -include src/y.h -c src/b.c -o b.o\n"
+        fake = FakeRun([(["make", "-Bn"], done(0, out)), (["cppcheck"], done(0))])
+        self.collect(cq.collect_cppcheck, fake, "c.txt")
+        preludes = {next(a for a in c if a.startswith("--include=")) for c in fake.calls if c[0] == "cppcheck"}
+        self.assertEqual(len(preludes), 2)
+
+    def test_cppcheck_results_read_in_order(self):
+        # src/a.c is slower than src/b.c, and both fail: the report names
+        # a.c, the first in the build's order, not the first to finish.
+        base = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\ngcc -c src/b.c -o b.o\n")),
+                        (["cppcheck"], done(2, "", "boom"))])
+
+        def fake(cmd, check=False, **kw):
+            if cmd[0] == "cppcheck" and cmd[-1] == "src/a.c":
+                time.sleep(0.2)
+            return base(cmd, check, **kw)
+        with mock.patch.object(cq.os, "cpu_count", return_value=4), self.assertRaises(SystemExit) as e:
+            self.collect(cq.collect_cppcheck, fake, "c.txt")
+        self.assertIn("cppcheck failed on src/a.c", str(e.exception.code))
+        self.assertFalse(os.path.exists("c.txt"))
 
     def test_cppcheck_gave_up_on_a_file(self):
         # cppcheck exits 0 although it stopped at the #error: no file
