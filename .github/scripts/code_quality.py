@@ -22,7 +22,7 @@ the same location count once.
                                                            what to compare against
 
 Each collector runs in the current directory, which must be a MEDUSA checkout
-with MoToBuddy initialised (make init).
+with MoToBuddy and Sylvan initialised (make init init-sylvan).
 """
 import argparse
 import os
@@ -37,32 +37,45 @@ import tempfile
 # so that every warning is reported at compile time, once per file.
 WARN_CFLAGS = "-O2 -g -Wall -Wextra"
 
-# What each compiler builds. Every leaf type compiles the shared sources with
-# different macros, so all of them are built. clang has no __float128 support
-# on devel yet (no libquadmath), and the C++ gates need GCC's
-# -fext-numeric-literals, so clang builds the rest.
+# What each compiler builds (make arguments). Every leaf type compiles the
+# shared sources with different macros, so all of them are built, on both
+# backends: MoToBuddy and Sylvan (interface_sylvan.c, sylvan_compat/). Sylvan
+# has no per-type targets, so its float types are LEAF_FLOAT_TYPE 0-3
+# (f32, f64, f80, f128). clang has no __float128 support on devel yet (no
+# libquadmath), and the C++ gates need GCC's -fext-numeric-literals, so clang
+# builds the rest.
+SYLVAN_FLOAT_BUILDS = [["sylvan_doubles", f"LEAF_FLOAT_TYPE={t}"] for t in range(4)]
 BUILDS = {
     "gcc": [
         ["buddy_doubles_all", "buddy_gmp"],
         ["buddy_doubles_f128", "USE_CXX=1"],
+        *SYLVAN_FLOAT_BUILDS,
+        ["sylvan_gmp"],
     ],
     "clang": [
         ["buddy_doubles_f32", "buddy_doubles_f64", "buddy_doubles_f80", "buddy_gmp"],
+        *SYLVAN_FLOAT_BUILDS[:3],
+        ["sylvan_gmp"],
     ],
 }
 
 # Builds whose compile commands cppcheck replays (make arguments): one per leaf
-# backend, as the same sources are compiled with different force-included
-# (-include) headers, and the C++ build (USE_CXX=1), which compiles gates.c as
-# C++ and adds sim_mosf.cpp. Units that two builds compile alike are analysed
-# once.
+# backend and BDD package, as the same sources are compiled with different
+# force-included (-include) headers, and the C++ build (USE_CXX=1), which
+# compiles gates.c as C++ and adds sim_mosf.cpp. Units that two builds compile
+# alike are analysed once.
 CPPCHECK_VARIANTS = [
     ["buddy_doubles_f128"],
     ["buddy_gmp"],
     ["buddy_doubles_f128", "USE_CXX=1"],
+    ["sylvan_doubles"],
+    ["sylvan_gmp"],
 ]
 
-# Where the findings of third-party code land, as paths norm_path returns.
+# Where the findings of third-party code land, as paths norm_path returns:
+# MoToBuddy, Sylvan and Lace, and the headers they bundle (nlohmann/json).
+# Neither the compiler warnings nor cppcheck's findings in them are this
+# repository's to fix.
 THIRD_PARTY = ("lib/",)
 
 C_COMPILERS = ("gcc", "cc", "clang")
@@ -146,7 +159,7 @@ def collect_warnings(compiler, out):
         res = run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         for line in res.stdout.splitlines():
             m = GCC_WARNING.match(line)
-            if m:
+            if m and not norm_path(m["file"]).startswith(THIRD_PARTY):
                 findings.append((norm_path(m["file"]), m["loc"], m["flag"] or "-W", norm_msg(m["msg"])))
         if res.returncode != 0:
             # A build that stops early would just report fewer warnings and so
@@ -253,8 +266,6 @@ def collect_cppcheck(out):
                     if m["id"] in CPPCHECK_ABORTS:
                         sys.exit(f"cppcheck could not analyse {src} ({lang}): {line}")
                     path = norm_path(m["file"])
-                    # MoToBuddy and the headers it bundles (nlohmann/json) are
-                    # not this repository's code to fix.
                     if path.startswith(THIRD_PARTY):
                         continue
                     findings.append((path, m["loc"], f"{m['sev']}:{m['id']}", norm_msg(m["msg"])))

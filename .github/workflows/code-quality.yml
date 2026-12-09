@@ -90,17 +90,21 @@ jobs:
           echo "Base: ${base}"
           git worktree add --detach ../base "${base}"
 
-      # Clones and builds MoToBuddy at the pinned commit. The base reuses the
-      # same build when it pins the same commit, which is the usual case.
-      - name: Build MoToBuddy
+      # Clones and builds MoToBuddy at the pinned commit, and Sylvan (with
+      # Lace) at its pinned tag, as both backends are checked. The base reuses
+      # the same builds when it pins the same versions, which is the usual case.
+      - name: Build MoToBuddy and Sylvan
         if: matrix.needs-build
         run: |
-          (cd head && make init)
-          pin() { sed -n 's/^MOTOBUDDY_COMMIT[[:space:]]*[:?]*=[[:space:]]*//p' "$1/Makefile" | head -1; }
-          if [ "$(pin head)" = "$(pin base)" ]; then
+          (cd head && make init init-sylvan)
+          pins() {
+            sed -n 's/^MOTOBUDDY_COMMIT[[:space:]]*[:?]*=[[:space:]]*//p' "$1/Makefile" | head -1
+            sed -n 's/.*clone --branch \([^ ]*\) .*sylvan\.git.*/\1/p' "$1/Makefile" | head -1
+          }
+          if [ "$(pins head)" = "$(pins base)" ]; then
             ln -s "${PWD}/head/lib" base/lib
           else
-            (cd base && make init)
+            (cd base && make init init-sylvan)
           fi
 
       - name: Collect on this change
