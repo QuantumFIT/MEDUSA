@@ -14,7 +14,8 @@ here, without the tools it drives: `run` - the only place it starts a process
   failing, cppcheck stopping or giving up on a file, shellcheck unable to
   read or parse a file;
 - cppcheck replays C and C++ compile commands, each unit once, in its own
-  language, and leaves third-party code out;
+  language; third-party code is left out of every check;
+- what is built: both BDD packages (MoToBuddy and Sylvan), every leaf type;
 - the base a change is compared against, for each event.
 
 Run from the repository root: python3 -m unittest -v tests/test_code_quality.py
@@ -207,6 +208,23 @@ class Collectors(InTempDir):
         self.assertEqual(cq.read("w.txt"), {("src/sim.c", "-Wunused-variable", "unused variable 'x'"): 2})
         self.assertEqual(fake.calls[0], ["make", "clean-artifacts"])
 
+    def test_warnings_third_party_dropped(self):
+        # Sylvan's and Lace's headers are compiled into interface_sylvan.c
+        build = done(0, "lib/sylvan/src/sylvan_mtbdd.h:7:3: warning: unused parameter 'a' [-Wunused-parameter]\n"
+                        "src/interface_implementations/backends/interface_sylvan.c:5:1: warning: "
+                        "unused variable 'y' [-Wunused-variable]\n")
+        fake = FakeRun([(["make", "clean-artifacts"], done()), (["make"], build)])
+        self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
+        self.assertEqual(cq.read("w.txt"), {
+            ("src/interface_implementations/backends/interface_sylvan.c", "-Wunused-variable",
+             "unused variable 'y'"): 1})
+
+    def test_warnings_build_every_configured_target(self):
+        fake = FakeRun([(["make", "clean-artifacts"], done()), (["make"], done())])
+        self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
+        built = [c[c.index(f"CFLAGS={cq.WARN_CFLAGS}") + 1:] for c in fake.calls[1:]]
+        self.assertEqual(built, cq.BUILDS["gcc"])
+
     def test_warnings_failed_clean(self):
         fake = FakeRun([(["make", "clean-artifacts"], done(2)), (["make"], GOOD_BUILD)])
         with self.assertRaises(subprocess.CalledProcessError):
@@ -365,6 +383,38 @@ class Collectors(InTempDir):
         self.collect(cq.collect_shellcheck, fake, "s.txt")
         self.assertEqual(fake.calls[1][-2:], ["a.sh", "dir/with space.sh"])
         self.assertEqual(cq.read("s.txt"), {("a.sh", "SC2086", "Quote this."): 1})
+
+
+class WhatIsChecked(unittest.TestCase):
+    """The configured builds: dropping one would quietly leave code unchecked,
+    with every check still passing."""
+
+    @staticmethod
+    def targets(builds):
+        return {a for b in builds for a in b if "=" not in a}
+
+    def test_compilers_build_both_bdd_packages(self):
+        for compiler, builds in cq.BUILDS.items():
+            with self.subTest(compiler=compiler):
+                targets = self.targets(builds)
+                self.assertTrue(any(t.startswith("buddy_") for t in targets))
+                self.assertIn("sylvan_doubles", targets)
+                self.assertIn("sylvan_gmp", targets)
+
+    def test_gcc_builds_every_sylvan_float_type(self):
+        types = {a for b in cq.BUILDS["gcc"] if "sylvan_doubles" in b
+                 for a in b if a.startswith("LEAF_FLOAT_TYPE=")}
+        self.assertEqual(types, {f"LEAF_FLOAT_TYPE={t}" for t in range(4)})
+
+    def test_clang_skips_only_f128(self):
+        types = {a for b in cq.BUILDS["clang"] if "sylvan_doubles" in b
+                 for a in b if a.startswith("LEAF_FLOAT_TYPE=")}
+        self.assertEqual(types, {f"LEAF_FLOAT_TYPE={t}" for t in range(3)})
+
+    def test_cppcheck_covers_both_bdd_packages_and_cxx(self):
+        targets = self.targets(cq.CPPCHECK_VARIANTS)
+        self.assertTrue({"buddy_doubles_f128", "buddy_gmp", "sylvan_doubles", "sylvan_gmp"} <= targets)
+        self.assertIn(["buddy_doubles_f128", "USE_CXX=1"], cq.CPPCHECK_VARIANTS)
 
 
 class BaseRevision(unittest.TestCase):
