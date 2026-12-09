@@ -206,4 +206,4 @@ jobs:
       - name: Unit and circuit suites on the debug build
         run: >-
           ctest --test-dir build/debug -j "$(nproc)" --output-on-failure
-          -R '^(unit_api_f128|unit_htab|unit_leaf_gmp|circuits)$'
+          -R '^(unit_api_f128|unit_htab|unit_leaf_gmp|circuits|rotation_cache)$'
