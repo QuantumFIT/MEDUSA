@@ -68,8 +68,10 @@ plain text when piped). Shared helpers: `tests/test_harness.h`, `tests/test_summ
   sat at 52%; `qparam.c` at 0%), while adding them takes it to 73% and was
   what caught the missing `free_sim_info` in the test helpers. ~45s, of which
   metamorphic under valgrind is ~38s.
-- `make test-mutation` - targeted mutants of known past bugs; each must be **killed** by tests
-  (nightly in CI; a mutant whose search string no longer matches the sources fails the suite)
+- `make test-mutation` (or `bash tests/test_mutation.sh`) - targeted mutants of known past bugs;
+  each must be **killed** by tests (nightly in CI; a mutant whose search string no longer matches
+  the sources fails the suite). Builds its own CMake tree, `build/mutation` (MoToBuddy, f128, C
+  gates; `MEDUSA_MUTATION_BUILD` overrides it), and rebuilds it incrementally for each mutant
 - `make test-unit-leaf-types` - replays `test_unit_api` for every float leaf type
   (`LEAF_FLOAT_TYPE=0,1,2,3`). Representation-dependent bugs hide from a
   single-type run: the x87 80-bit `long double` carries its value in 10 of its 16

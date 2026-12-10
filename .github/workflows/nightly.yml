@@ -132,10 +132,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
               libgmp-dev cmake g++ python3
 
-      # Still on the Makefile: test_mutation.sh rebuilds each mutant with make.
-      # It moves to CMake before the Makefile is removed.
-      - name: Build MoToBuddy
-        run: make init
-
+      # The script configures and builds its own tree (build/mutation, with
+      # only the f128 C-gate variant) and rebuilds it for each mutant.
       - name: Mutation tests
-        run: make test-mutation
+        run: bash tests/test_mutation.sh

@@ -75,8 +75,8 @@ gcov) and `sylvan` (adds the Sylvan variants). Options: `MEDUSA_FLOAT_TYPES`,
 configuration cannot run (a variant left out, or no valgrind; `-DVALGRIND=OFF`
 skips the leak checks on purpose) stay registered as disabled, and configuring
 warns about them. Test labels:
-`pr`, `cxx`, `memory`, `sylvan`, `nightly`. Mutation testing (`make
-test-mutation`) is Makefile-only for now.
+`pr`, `cxx`, `memory`, `sylvan`, `nightly`. Mutation testing (`bash
+tests/test_mutation.sh`) configures a tree of its own, `build/mutation`.
 
 ## Backends
 
