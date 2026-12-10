@@ -255,8 +255,13 @@ def collect_cppcheck(out):
                 std = ["--language=c++", "--std=c++17"] if lang == "c++" else ["--language=c", "--std=c11"]
                 cmd = ["cppcheck", "-q", *std, "--enable=warning,portability,performance",
                        "--inline-suppr", "--suppress=missingIncludeSystem",
-                       # cppcheck does not know the compiler's predefined macros.
+                       # cppcheck does not know the compiler's predefined macros,
+                       # nor glibc's version, which comes from <features.h>, a
+                       # system header it does not read: without it, the f128
+                       # leaf header's "glibc 2.26 or newer" #error stops every
+                       # f128 unit. 2.39 is Ubuntu 24.04's.
                        "-D__SIZEOF_FLOAT128__=16", "-D__GNUC__=13",
+                       "-D__GLIBC__=2", "-D__GLIBC_MINOR__=39",
                        f"--include={prelude}",
                        "--template={file}:{line}:{column}:{severity}:{id}:{message}", *flags,
                        # after the build's own -I, as the system headers come

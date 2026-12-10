@@ -328,6 +328,18 @@ class Collectors(InTempDir):
         stubs = [a for a in runs["src/a.c"] if a.startswith("-I") and a.endswith("stubs")]
         self.assertEqual(len(stubs), 1)
 
+    def test_cppcheck_knows_the_compiler_and_glibc(self):
+        # what the f128 leaf header tests: __float128, GCC, and a glibc new
+        # enough for the *f128 functions (it #errors without one)
+        fake = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\n")), (["cppcheck"], done(0))])
+        self.collect(cq.collect_cppcheck, fake, "c.txt")
+        cmd = next(c for c in fake.calls if c[0] == "cppcheck")
+        defs = dict(a[2:].split("=", 1) for a in cmd if a.startswith("-D") and "=" in a)
+        self.assertEqual(defs["__SIZEOF_FLOAT128__"], "16")
+        self.assertIn("__GNUC__", defs)
+        self.assertEqual(defs["__GLIBC__"], "2")
+        self.assertGreaterEqual(int(defs["__GLIBC_MINOR__"]), 26)
+
     def test_cppcheck_units_run_in_parallel(self):
         # Both cppcheck runs must be in progress at once to pass the barrier;
         # run one after the other, the first waits alone and the barrier breaks.
