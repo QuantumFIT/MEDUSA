@@ -110,11 +110,6 @@ endif()
 
 find_library(GMP_LIBRARY gmp REQUIRED)
 find_path(GMP_INCLUDE_DIR gmp.h REQUIRED)
-find_library(QUADMATH_LIBRARY quadmath
-             HINTS ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES})
-if("f128" IN_LIST MEDUSA_FLOAT_TYPES AND NOT QUADMATH_LIBRARY)
-  message(FATAL_ERROR "f128 needs libquadmath")
-endif()
 if(EMSCRIPTEN)
   # The Wasm build (.github/workflows/wasm.yml) has no threads (no -pthread);
   # nothing outside Sylvan uses them, and Sylvan is not built for Wasm.
@@ -150,6 +145,28 @@ set(IFACE      ${SRC}/interface_implementations)
 set(BACKENDS   ${IFACE}/backends)
 set(LEAF_PRIM  ${IFACE}/leaf_primitives)
 set(LEAVES     ${IFACE}/leaves)
+
+# f128 is IEEE binary128 without libquadmath: __float128 with glibc's *f128
+# functions (x86_64, ppc64le), or long double where that is binary128 (aarch64,
+# riscv64, s390x Linux). Where neither works (arm64 macOS, musl, clang without
+# __float128 support) the leaf header's #error says why; stop here with it
+# rather than when the first f128 object compiles.
+if("f128" IN_LIST MEDUSA_FLOAT_TYPES)
+  try_compile(MEDUSA_F128_WORKS ${CMAKE_BINARY_DIR}/check_f128
+    SOURCES ${CMAKE_SOURCE_DIR}/cmake/check_f128.c
+    COMPILE_DEFINITIONS -DLEAF_FLOAT_TYPE=3
+    CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${LEAF_PRIM}"
+    LINK_LIBRARIES m
+    OUTPUT_VARIABLE _f128_out)
+  if(NOT MEDUSA_F128_WORKS)
+    string(REGEX MATCH "LEAF_FLOAT_TYPE=3 \\(f128[^\"]*" _f128_why "${_f128_out}")
+    if(NOT _f128_why)
+      set(_f128_why "the f128 check program (cmake/check_f128.c) does not build:\n${_f128_out}")
+    endif()
+    message(FATAL_ERROR "f128 does not build here: ${_f128_why}\n"
+      "Configure with the other leaf types, e.g. -DMEDUSA_FLOAT_TYPES=\"f32;f64;f80\".")
+  endif()
+endif()
 
 file(GLOB MEDUSA_ENGINE_SOURCES CONFIGURE_DEPENDS ${SRC}/*.c)
 list(REMOVE_ITEM MEDUSA_ENGINE_SOURCES ${SRC}/main.c)
@@ -245,12 +262,6 @@ function(medusa_variant name)
     "SHELL:-include ${_leaf_hdr}" "SHELL:-include ${_iface_hdr}"
     $<$<COMPILE_LANGUAGE:CXX>:-fext-numeric-literals>)
   target_link_libraries(${cfg} INTERFACE ${GMP_LIBRARY} Threads::Threads m)
-  if(V_LEAF STREQUAL "f128" OR V_LEAF STREQUAL "gmp")
-    # GMP builds also link it: the Makefile always does for LEAF_FLOAT_TYPE=3.
-    if(QUADMATH_LIBRARY)
-      target_link_libraries(${cfg} INTERFACE ${QUADMATH_LIBRARY})
-    endif()
-  endif()
 
   set(_engine ${MEDUSA_ENGINE_SOURCES})
   if(V_CXX)
