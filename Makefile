@@ -864,9 +864,8 @@ test-lp-symbolic:
 	@chmod +x $(TEST_DIR)/test_lp_symbolic.sh
 	bash $(TEST_DIR)/test_lp_symbolic.sh
 
+# Builds its own CMake tree (build/mutation), not this Makefile's binaries.
 test-mutation:
-	$(MAKE) buddy_doubles LEAF_FLOAT_TYPE=3
-	@chmod +x $(TEST_DIR)/test_mutation.sh
 	bash $(TEST_DIR)/test_mutation.sh
 
 # Instrumented build + full suite + Cobertura XML for Codecov.
