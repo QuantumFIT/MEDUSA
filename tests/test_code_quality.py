@@ -25,6 +25,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -95,6 +96,16 @@ class Parsers(unittest.TestCase):
     def test_shellcheck_line(self):
         m = cq.SHELLCHECK_LINE.match("tests/x.sh:7:3: warning: Quote this to prevent word splitting. [SC2046]")
         self.assertEqual((m["file"], m["loc"], m["sev"], m["id"]), ("tests/x.sh", "7:3", "warning", "SC2046"))
+
+    def test_file_names_with_colons(self):
+        # a file name ends at the first :line:column:, so colons in it are kept
+        m = cq.GCC_WARNING.match("src/a:b.c:3:4: warning: x [-Wunused]")
+        self.assertEqual((m["file"], m["loc"], m["msg"]), ("src/a:b.c", "3:4", "x"))
+        m = cq.CPPCHECK_LINE.match("src/a:b.c:3:4:error:preprocessorErrorDirective:#error x: 1:2:")
+        self.assertEqual((m["file"], m["loc"], m["id"], m["msg"]),
+                         ("src/a:b.c", "3:4", "preprocessorErrorDirective", "#error x: 1:2:"))
+        m = cq.SHELLCHECK_LINE.match("tests/check:mode.sh:2:1: error: Couldn't parse this if expression. [SC1073]")
+        self.assertEqual((m["file"], m["loc"], m["id"]), ("tests/check:mode.sh", "2:1", "SC1073"))
 
 
 class Normalisation(InTempDir):
@@ -424,6 +435,26 @@ class Collectors(InTempDir):
         self.assertEqual(fake.calls[1][-2:], ["a.sh", "dir/with space.sh"])
         self.assertEqual(cq.read("s.txt"), {("a.sh", "SC2086", "Quote this."): 1})
 
+    def test_shellcheck_unparsable_script_with_a_colon_in_its_name(self):
+        out = "tests/check:mode.sh:2:1: error: Couldn't parse this if expression. [SC1073]\n"
+        fake = FakeRun([(["git", "ls-files"], done(0, "tests/check:mode.sh\0")), (["shellcheck"], done(1, out))])
+        with self.assertRaises(SystemExit) as e:
+            self.collect(cq.collect_shellcheck, fake, "s.txt")
+        self.assertIn("shellcheck could not parse tests/check:mode.sh", str(e.exception.code))
+
+    def test_shellcheck_third_party_dropped(self):
+        fake = FakeRun([(["git", "ls-files"], done(0, "lib/x/run.sh\0a.sh\0")),
+                        (["shellcheck"], done(1, "lib/x/run.sh:3:1: warning: Quote this. [SC2086]\n"
+                                                 "a.sh:3:1: warning: Quote this. [SC2086]\n"))])
+        self.collect(cq.collect_shellcheck, fake, "s.txt")
+        self.assertEqual(cq.read("s.txt"), {("a.sh", "SC2086", "Quote this."): 1})
+
+    def test_shellcheck_unparsable_third_party_script_still_stops(self):
+        out = "lib/x/run.sh:2:1: error: Couldn't parse this if expression. [SC1073]\n"
+        fake = FakeRun([(["git", "ls-files"], done(0, "lib/x/run.sh\0")), (["shellcheck"], done(1, out))])
+        with self.assertRaises(SystemExit):
+            self.collect(cq.collect_shellcheck, fake, "s.txt")
+
 
 class WhatIsChecked(unittest.TestCase):
     """The configured builds: dropping one would quietly leave code unchecked,
@@ -468,6 +499,41 @@ class BaseRevision(unittest.TestCase):
         self.assertEqual(cq.base_revision("workflow_dispatch", "", ""), "devel")
         # a pull_request event without its base is not taken at face value
         self.assertEqual(cq.base_revision("pull_request", "", before), "devel")
+
+
+class Pins(InTempDir):
+    """pins() decides whether the base may reuse the head's lib/; it must see
+    every version the Makefile pins, in the workflow and in the local recipe."""
+
+    SOURCES = (os.path.join(ROOT, ".github", "workflows", "code-quality.yml"),
+               os.path.join(ROOT, "tests", "README.md"))
+
+    def pins(self, source, makefile_dir):
+        text = open(source, encoding="utf-8").read()
+        m = re.search(r"^\s*(pins\(\) \{.*?^\s*\})", text, re.S | re.M)
+        self.assertIsNotNone(m, source)
+        return subprocess.run(["bash", "-c", m[1] + '\npins "$1"', "pins", makefile_dir],
+                              check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines()
+
+    def test_every_pinned_version_is_compared(self):
+        makefile = open(os.path.join(ROOT, "Makefile"), encoding="utf-8").read()
+        for line in ("lace.git", "sylvan.git"):
+            self.assertRegex(makefile, r"clone --branch \S+ .*" + re.escape(line))
+        for source in self.SOURCES:
+            with self.subTest(source=os.path.basename(source)):
+                head = self.pins(source, ROOT)
+                self.assertEqual(len(head), 3)
+                self.assertTrue(all(head), head)
+                # changing any one pin changes what pins() prints
+                for pattern in (r"^(MOTOBUDDY_COMMIT\s*[:?]*=\s*)\S+",
+                                r"(clone --branch )\S+( .*sylvan\.git)",
+                                r"(clone --branch )\S+( .*lace\.git)"):
+                    changed = re.sub(pattern, lambda m: m[1] + "0bump" + (m[2] if m.lastindex > 1 else ""),
+                                     makefile, count=1, flags=re.M)
+                    self.assertNotEqual(changed, makefile, pattern)
+                    with open("Makefile", "w", encoding="utf-8") as f:
+                        f.write(changed)
+                    self.assertNotEqual(self.pins(source, os.getcwd()), head, pattern)
 
 
 if __name__ == "__main__":

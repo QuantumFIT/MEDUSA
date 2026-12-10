@@ -104,9 +104,10 @@ CPPCHECK_ABORTS = {
 # other SC1xxx (syntax warnings in a script that does parse) stay findings.
 SHELLCHECK_ABORTS = {"SC1072", "SC1073"}
 
-GCC_WARNING = re.compile(r"^(?P<file>[^:\s][^:]*):(?P<loc>\d+:\d+): warning: (?P<msg>.*?)(?: \[(?P<flag>-W[^\]]+)\])?$")
-CPPCHECK_LINE = re.compile(r"^(?P<file>[^:]+):(?P<loc>\d+:\d+):(?P<sev>[a-z]+):(?P<id>[A-Za-z0-9_]+):(?P<msg>.*)$")
-SHELLCHECK_LINE = re.compile(r"^(?P<file>[^:]+):(?P<loc>\d+:\d+): (?P<sev>[a-z]+): (?P<msg>.*) \[(?P<id>SC\d+)\]$")
+# A file name may contain colons, so it ends at the first :line:column:.
+GCC_WARNING = re.compile(r"^(?P<file>[^:\s].*?):(?P<loc>\d+:\d+): warning: (?P<msg>.*?)(?: \[(?P<flag>-W[^\]]+)\])?$")
+CPPCHECK_LINE = re.compile(r"^(?P<file>.+?):(?P<loc>\d+:\d+):(?P<sev>[a-z]+):(?P<id>[A-Za-z0-9_]+):(?P<msg>.*)$")
+SHELLCHECK_LINE = re.compile(r"^(?P<file>.+?):(?P<loc>\d+:\d+): (?P<sev>[a-z]+): (?P<msg>.*) \[(?P<id>SC\d+)\]$")
 
 
 def norm_path(path):
@@ -308,7 +309,10 @@ def collect_shellcheck(out):
             continue
         if m["id"] in SHELLCHECK_ABORTS:
             sys.exit(f"shellcheck could not parse {m['file']}: {line}")
-        findings.append((norm_path(m["file"]), m["loc"], m["id"], norm_msg(m["msg"])))
+        path = norm_path(m["file"])
+        if path.startswith(THIRD_PARTY):
+            continue
+        findings.append((path, m["loc"], m["id"], norm_msg(m["msg"])))
     write(findings, out)
 
 
