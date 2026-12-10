@@ -92,7 +92,7 @@ jobs:
 
       # Clones and builds MoToBuddy at the pinned commit, and Sylvan (with
       # Lace) at its pinned tag, as both backends are checked. The base reuses
-      # the same builds when it pins the same versions, which is the usual case.
+      # the same builds when it pins the same versions of all three, the usual case.
       - name: Build MoToBuddy and Sylvan
         if: matrix.needs-build
         run: |
@@ -100,6 +100,7 @@ jobs:
           pins() {
             sed -n 's/^MOTOBUDDY_COMMIT[[:space:]]*[:?]*=[[:space:]]*//p' "$1/Makefile" | head -1
             sed -n 's/.*clone --branch \([^ ]*\) .*sylvan\.git.*/\1/p' "$1/Makefile" | head -1
+            sed -n 's/.*clone --branch \([^ ]*\) .*lace\.git.*/\1/p' "$1/Makefile" | head -1
           }
           if [ "$(pins head)" = "$(pins base)" ]; then
             ln -s "${PWD}/head/lib" base/lib

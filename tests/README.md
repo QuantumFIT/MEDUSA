@@ -406,9 +406,9 @@ whose `origin` lacks the target or is behind it, set `BASE_REMOTE` (e.g.
 recipe collects on the branch as it is, so merge or rebase the target into the
 branch first; otherwise a finding the target has since fixed shows as new.
 Both sides use the change's script (the base's may differ, or predate it). This
-checkout's `lib/` (MoToBuddy and Sylvan) is linked into the base when both pin
-the same versions, and `make init init-sylvan` runs there otherwise. Each check
-is then compared on its own.
+checkout's `lib/` (MoToBuddy, Sylvan and Lace) is linked into the base when both
+pin the same versions of all three, and `make init init-sylvan` runs there
+otherwise. Each check is then compared on its own.
 The recipe runs in a subshell under `set -eu`, so any failure - an unknown
 `BASE_REMOTE` or `BASE_BRANCH`, `../base` already existing, a build or
 collector failing -
@@ -425,6 +425,7 @@ stops it before a comparison is made. It exits 1 if a check has new findings.
   pins() {
     sed -n 's/^MOTOBUDDY_COMMIT[[:space:]]*[:?]*=[[:space:]]*//p' "$1/Makefile" | head -1
     sed -n 's/.*clone --branch \([^ ]*\) .*sylvan\.git.*/\1/p' "$1/Makefile" | head -1
+    sed -n 's/.*clone --branch \([^ ]*\) .*lace\.git.*/\1/p' "$1/Makefile" | head -1
   }
   if [ "$(pins .)" = "$(pins "$base")" ]; then
     ln -s "$PWD/lib" "$base/lib"
