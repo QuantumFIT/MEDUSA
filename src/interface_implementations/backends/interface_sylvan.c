@@ -495,6 +495,10 @@ TASK_IMPL_5(MTBDD, syl_bin_entry, MTBDD, a, MTBDD, b, uint64_t, opfn, uint64_t, 
 }
 
 TASK_DECL_4(MTBDD, syl_una_entry, MTBDD, uint64_t, uint64_t, size_t);
+/* cppcheck ties the 0 that unary_apply passes as kind (an integer) to the
+ * pointer t that Lace declares in the generated syl_una_entry_RUN; that t is
+ * &_t, a stack address, never NULL. */
+// cppcheck-suppress ctunullpointer ; false positive in Lace's RUN expansion
 TASK_IMPL_4(MTBDD, syl_una_entry, MTBDD, t, uint64_t, opfn, uint64_t, kind, size_t, param)
 {
     g_in_task = 1;
