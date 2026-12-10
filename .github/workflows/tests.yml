@@ -77,6 +77,14 @@ jobs:
       - name: Test (label pr)
         run: ctest --test-dir build/release -L pr -j "$(nproc)" --output-on-failure
 
+      # The one check CTest does not cover: it tests the Makefile itself (fat
+      # LTO, f128 without quadmath.h, GMP links without libquadmath), so it
+      # runs through make until the Makefile is gone.
+      - name: Makefile build configuration (make test-build-config)
+        run: |
+          make init
+          make -j "$(nproc)" test-build-config
+
   # Sylvan is the optional comparison backend, not the shipped product, so it
   # gets its own job: a Sylvan-side regression should be visible without
   # reddening the check that guards MoToBuddy. Replays the circuit and
