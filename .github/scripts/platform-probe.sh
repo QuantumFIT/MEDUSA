@@ -12,17 +12,19 @@
 # platform; an expected failure that passes is reported, so the list does not
 # go stale silently. PLATFORM labels the summary.
 #
-# Run from the repository root, after `make init`. Honours CC, CXX and JOBS,
-# and passes MAKE_EXTRA (e.g. "LTO=0") to every make.
+# Run from the repository root. Builds with CMake in two trees under
+# build/probe: one for f128 alone, so that a platform without binary128 (where
+# configuring f128 stops with the reason) fails only the f128 row, and one for
+# f32, f64, f80 and GMP. Each tree fetches and builds MoToBuddy with the same
+# compiler. Honours CC, CXX (read by CMake) and JOBS, and passes CMAKE_EXTRA
+# (e.g. "-DMEDUSA_LTO=OFF") to both configures.
 set -u
 
 JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
 EXPECT_FAIL=" ${EXPECT_FAIL:-} "
-MAKE_ARGS=(--no-print-directory -j"${JOBS}")
-[ -n "${CC:-}" ] && MAKE_ARGS+=("CC=${CC}")
-[ -n "${CXX:-}" ] && MAKE_ARGS+=("CXX=${CXX}")
 # shellcheck disable=SC2206 # word splitting intended
-MAKE_ARGS+=(${MAKE_EXTRA:-})
+CMAKE_ARGS=(-DCMAKE_BUILD_TYPE=Release -DMEDUSA_CXX_GATES=OFF ${CMAKE_EXTRA:-})
+PROBE="build/probe"
 LOGS="probe-logs"; mkdir -p "${LOGS}"
 
 names=(); results=(); unexpected=0
@@ -53,41 +55,72 @@ step() {
 
 skip() { names+=("$1"); results+=("skip"); echo "$1: skip"; }
 
-for spec in f32:0 f64:1 f80:2 f128:3; do
-    s="${spec%%:*}"; n="${spec##*:}"
-    if step "build-${s}" make "${MAKE_ARGS[@]}" buddy_doubles LEAF_FLOAT_TYPE="${n}"; then
-        # test_unit_api has one name for every leaf type; never reuse another's.
-        rm -f test_unit_api
-        step "unit-${s}" bash -c 'make "$@" test_unit_api LEAF_FLOAT_TYPE='"${n}"' && ./test_unit_api' _ "${MAKE_ARGS[@]}"
-        step "grover-${s}" make "${MAKE_ARGS[@]}" "test-grover-${s}"
-        step "circuits-${s}" env MEDUSA_BIN="./MEDUSA_buddy_doubles_${s}" bash tests/test_circuits.sh
-        # f128 needs no libquadmath any more; make sure nothing links it back.
-        if [ "${s}" = f128 ]; then
-            # The inspection has to succeed: an empty listing would pass the
-            # grep without having looked at the binary.
-            step no-libquadmath-f128 bash -c '
-                if command -v readelf > /dev/null; then deps=$(readelf -d "$1") || exit 1
-                elif command -v otool > /dev/null; then deps=$(otool -L "$1") || exit 1
-                else echo "neither readelf nor otool available"; exit 1
-                fi
-                echo "${deps}"
-                ! grep -q quadmath <<< "${deps}"' _ ./MEDUSA_buddy_doubles_f128
-        fi
+# configure TREE CMAKE_ARGS... - a fresh tree, so a rerun does not reuse a cache.
+configure() {
+    local tree="$1"; shift
+    rm -rf "${tree}"
+    cmake -S . -B "${tree}" "${CMAKE_ARGS[@]}" "$@"
+}
+
+build() { local tree="$1"; shift; cmake --build "${tree}" -j "${JOBS}" --target "$@"; }
+
+# ctest_one TREE TEST TARGET - build the harness, then run that one test, in
+# the work directory CTest gives it.
+ctest_one() {
+    build "$1" "$3" && ctest --test-dir "$1" -R "^$2\$" --no-tests=error --output-on-failure
+}
+
+# probe_leaf TREE LEAF UNIT_TEST UNIT_TARGET BINARY BUILD_CMD...
+probe_leaf() {
+    local tree="$1" s="$2" unit_test="$3" unit_target="$4" bin="$5"
+    shift 5
+    if step "build-${s}" "$@"; then
+        step "unit-${s}" ctest_one "${tree}" "${unit_test}" "${unit_target}"
+        step "grover-${s}" ctest_one "${tree}" "grover_${s}" "test_grover_${s}"
+        step "circuits-${s}" env MEDUSA_BIN="${bin}" bash tests/test_circuits.sh
     else
         skip "unit-${s}"; skip "grover-${s}"; skip "circuits-${s}"
     fi
-done
+}
 
-if step build-gmp make "${MAKE_ARGS[@]}" buddy_gmp; then
-    step unit-gmp make "${MAKE_ARGS[@]}" test-unit-gmp
-    step grover-gmp make "${MAKE_ARGS[@]}" test-grover-gmp
-    step circuits-gmp env MEDUSA_BIN=./MEDUSA_buddy_gmp bash tests/test_circuits.sh
+OTHERS="${PROBE}/others"
+if step configure-others configure "${OTHERS}" -DMEDUSA_FLOAT_TYPES="f32;f64;f80" -DMEDUSA_GMP=ON; then
+    for s in f32 f64 f80; do
+        probe_leaf "${OTHERS}" "${s}" "unit_api_${s}" "test_unit_api_${s}" \
+                   "${OTHERS}/bin/MEDUSA_buddy_doubles_${s}" build "${OTHERS}" "medusa_buddy_doubles_${s}"
+    done
+    probe_leaf "${OTHERS}" gmp unit_leaf_gmp test_unit_leaf_gmp \
+               "${OTHERS}/bin/MEDUSA_buddy_gmp" build "${OTHERS}" medusa_buddy_gmp
 else
-    skip unit-gmp; skip grover-gmp; skip circuits-gmp
+    for s in f32 f64 f80 gmp; do
+        skip "build-${s}"; skip "unit-${s}"; skip "grover-${s}"; skip "circuits-${s}"
+    done
+fi
+
+# Configuring f128 compiles and links a small f128 program first
+# (cmake/check_f128.c), so where f128 cannot work the configure stops with the
+# reason. It is part of the f128 build step, whose log then shows it.
+F128="${PROBE}/f128"
+build_f128() {
+    configure "${F128}" -DMEDUSA_FLOAT_TYPES=f128 -DMEDUSA_GMP=OFF && build "${F128}" medusa_buddy_doubles_f128
+}
+probe_leaf "${F128}" f128 unit_api_f128 test_unit_api "${F128}/bin/MEDUSA_buddy_doubles_f128" build_f128
+
+# f128 needs no libquadmath any more; make sure nothing links it back.
+if [ -x "${F128}/bin/MEDUSA_buddy_doubles_f128" ]; then
+    # The inspection has to succeed: an empty listing would pass the grep
+    # without having looked at the binary.
+    step no-libquadmath-f128 bash -c '
+        if command -v readelf > /dev/null; then deps=$(readelf -d "$1") || exit 1
+        elif command -v otool > /dev/null; then deps=$(otool -L "$1") || exit 1
+        else echo "neither readelf nor otool available"; exit 1
+        fi
+        echo "${deps}"
+        ! grep -q quadmath <<< "${deps}"' _ "${F128}/bin/MEDUSA_buddy_doubles_f128"
 fi
 
 {
-    cc="${CC:-gcc}"
+    cc="${CC:-cc}"   # what CMake picks without CC
     ldbl=$("${cc}" -dM -E -x c /dev/null 2>/dev/null | awk '$2 == "__LDBL_MANT_DIG__" { print $3 }')
     case "${ldbl}" in
         64)  f80_note="80-bit" ;;

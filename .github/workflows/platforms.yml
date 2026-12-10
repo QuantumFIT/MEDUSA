@@ -19,7 +19,8 @@ on:
   # tests, and this probe itself.
   pull_request:
     paths:
-      - 'Makefile'
+      - 'CMakeLists.txt'
+      - 'cmake/**'
       - 'src/**'
       - 'tests/**'
       - '.github/workflows/platforms.yml'
@@ -73,18 +74,13 @@ jobs:
 
       - uses: actions/checkout@v7
 
-      # clang builds MoToBuddy too (CMake reads CC/CXX) and MEDUSA (the probe
-      # passes CC/CXX to make).
+      # CMake reads CC/CXX when it configures, for MEDUSA and for MoToBuddy,
+      # which it fetches and builds in the same tree.
       - name: Select the compiler
         if: matrix.cc == 'clang'
         run: |
           echo "CC=clang" >> "${GITHUB_ENV}"
           echo "CXX=clang++" >> "${GITHUB_ENV}"
-
-      # On the command line: the Makefile sets CC := gcc, which would replace
-      # an environment CC=clang and reach MoToBuddy's CMake as gcc.
-      - name: Build MoToBuddy
-        run: make init CC="${CC:-gcc}" CXX="${CXX:-g++}"
 
       - name: Probe
         run: bash .github/scripts/platform-probe.sh
@@ -109,19 +105,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # `gcc` is Apple clang here. Homebrew's bash and coreutils because the
-      # test scripts assume bash 4+ and GNU tools; Homebrew's prefix is not on
-      # the compiler's search path by default.
+      # `cc` is Apple clang here. Homebrew's bash and coreutils because the
+      # test scripts assume bash 4+ and GNU tools. Homebrew's prefix is on
+      # neither CMake's nor the compiler's search path by default: CMake finds
+      # GMP through CMAKE_PREFIX_PATH, MoToBuddy's build through CPATH and
+      # LIBRARY_PATH.
       - name: Install dependencies
         run: |
           brew install gmp bash coreutils
           p=$(brew --prefix)
           echo "${p}/opt/coreutils/libexec/gnubin" >> "${GITHUB_PATH}"
+          echo "CMAKE_PREFIX_PATH=${p}" >> "${GITHUB_ENV}"
           echo "CPATH=${p}/include" >> "${GITHUB_ENV}"
           echo "LIBRARY_PATH=${p}/lib" >> "${GITHUB_ENV}"
-
-      - name: Build MoToBuddy
-        run: make init
 
       - name: Probe
         run: bash .github/scripts/platform-probe.sh
