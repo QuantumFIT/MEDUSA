@@ -24,7 +24,7 @@ on:
   # the earlier ones on the same commit, and a skipped required check counts
   # as passed, so a skip would turn a failed "Code quality" green. Instead
   # the run gets its own concurrency group (so it cancels nothing), skips
-  # the collection jobs, and its "Code quality" job reports the outcome of
+  # the collection jobs (shown as one skipped "matrix.name" check), and its "Code quality" job reports the outcome of
   # the latest real run on the same commit, waiting for it if needed.
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -136,7 +136,8 @@ jobs:
   # the collectors' refusal of failed tool runs, and the base it picks.
   script-tests:
     name: Script tests
-    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
+    # Not skipped on a description edit: it takes seconds, and a skipped run
+    # would replace this check's earlier result on the commit.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
