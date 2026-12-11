@@ -35,10 +35,7 @@ jobs:
       # gcovr comes from apt rather than pip: the runner's Python is
       # externally managed (PEP 668), so `pip install gcovr` is unreliable.
       - name: Install build and coverage dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              libgmp-dev cmake g++ python3 gcovr
+        run: bash .github/scripts/apt-install.sh libgmp-dev cmake g++ python3 gcovr
 
       - name: Configure
         run: cmake --preset coverage -DMEDUSA_SYLVAN=ON -DMEDUSA_TEST_TIMEOUT_MAX=1500
