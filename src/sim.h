@@ -122,8 +122,12 @@ typedef struct sim_samples {
 /**
  * Samples the measurement of the qubits listed in bits_to_measure (at the end
  * of the circuit) and fills out with the outcomes and their counts. The
- * random numbers come from MEDUSA's own generator, started from seed, so the
- * same seed gives the same samples on every platform. Nothing is printed;
+ * random numbers come from MEDUSA's own generator (SplitMix64), started from
+ * seed, so the same seed gives the same sequence of draws on every platform.
+ * The samples are the same when the probabilities the draws are compared with
+ * are: same leaf type and the same floating-point results. A different leaf
+ * type (or a compiler that rounds differently) can flip a draw that lands
+ * within rounding error of a boundary. Nothing is printed;
  * print_samples does that. Release out with free_samples.
  *
  * @param samples number of samples to draw
