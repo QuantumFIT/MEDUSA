@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Probe which configurations build and pass on the current platform.
+#
+# For every leaf type (f32, f64, f80, f128, gmp) this builds MEDUSA, then runs
+# the unit suite, the Grover matrix (amplitude-level checks, classic and
+# --symbolic) and the circuit smoke test against that binary. Each step is
+# recorded as pass / FAIL / skip (a step whose build failed), a Markdown table
+# goes to $GITHUB_STEP_SUMMARY (or stdout), and failing logs are tailed.
+#
+# Exit status: 0 when every failure is expected, 1 otherwise. EXPECT_FAIL holds
+# the step names (as printed, e.g. "grover-f32") expected to fail on this
+# platform; an expected failure that passes is reported, so the list does not
+# go stale silently. PLATFORM labels the summary.
+#
+# Run from the repository root. Builds with CMake in two trees under
+# build/probe: one for f128 alone, so that a platform without binary128 (where
+# configuring f128 stops with the reason) fails only the f128 row, and one for
+# f32, f64, f80 and GMP. Each tree fetches and builds MoToBuddy with the same
+# compiler. Honours CC, CXX (read by CMake) and JOBS, and passes CMAKE_EXTRA
+# (e.g. "-DMEDUSA_LTO=OFF") to both configures.
+set -u
+
+JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
+EXPECT_FAIL=" ${EXPECT_FAIL:-} "
+# shellcheck disable=SC2206 # word splitting intended
+CMAKE_ARGS=(-DCMAKE_BUILD_TYPE=Release -DMEDUSA_CXX_GATES=OFF ${CMAKE_EXTRA:-})
+PROBE="build/probe"
+LOGS="probe-logs"; mkdir -p "${LOGS}"
+
+names=(); results=(); unexpected=0
+
+# step NAME CMD... - run CMD, log it, record the outcome.
+step() {
+    local name="$1"; shift
+    local t0=$SECONDS r
+    if "$@" > "${LOGS}/${name}.log" 2>&1; then r=pass; else r=FAIL; fi
+    local dt=$((SECONDS - t0))
+    if [ "${r}" = FAIL ]; then
+        if [[ "${EXPECT_FAIL}" == *" ${name} "* ]]; then
+            r="FAIL (expected)"
+        else
+            unexpected=1
+            echo "::group::${name} failed - last 40 lines"
+            tail -40 "${LOGS}/${name}.log"
+            echo "::endgroup::"
+        fi
+    elif [[ "${EXPECT_FAIL}" == *" ${name} "* ]]; then
+        r="pass (expected to fail)"
+        echo "::warning::${name} passes here but is listed in EXPECT_FAIL"
+    fi
+    echo "${name}: ${r} (${dt}s)"
+    names+=("${name}"); results+=("${r}")
+    [[ "${r}" == pass* ]]
+}
+
+skip() { names+=("$1"); results+=("skip"); echo "$1: skip"; }
+
+# configure TREE CMAKE_ARGS... - a fresh tree, so a rerun does not reuse a cache.
+configure() {
+    local tree="$1"; shift
+    rm -rf "${tree}"
+    cmake -S . -B "${tree}" "${CMAKE_ARGS[@]}" "$@"
+}
+
+build() { local tree="$1"; shift; cmake --build "${tree}" -j "${JOBS}" --target "$@"; }
+
+# ctest_one TREE TEST TARGET - build the harness, then run that one test, in
+# the work directory CTest gives it.
+ctest_one() {
+    build "$1" "$3" && ctest --test-dir "$1" -R "^$2\$" --no-tests=error --output-on-failure
+}
+
+# probe_leaf TREE LEAF UNIT_TEST UNIT_TARGET BINARY BUILD_CMD...
+probe_leaf() {
+    local tree="$1" s="$2" unit_test="$3" unit_target="$4" bin="$5"
+    shift 5
+    if step "build-${s}" "$@"; then
+        step "unit-${s}" ctest_one "${tree}" "${unit_test}" "${unit_target}"
+        step "grover-${s}" ctest_one "${tree}" "grover_${s}" "test_grover_${s}"
+        step "circuits-${s}" env MEDUSA_BIN="${bin}" bash tests/test_circuits.sh
+    else
+        skip "unit-${s}"; skip "grover-${s}"; skip "circuits-${s}"
+    fi
+}
+
+OTHERS="${PROBE}/others"
+if step configure-others configure "${OTHERS}" -DMEDUSA_FLOAT_TYPES="f32;f64;f80" -DMEDUSA_GMP=ON; then
+    for s in f32 f64 f80; do
+        probe_leaf "${OTHERS}" "${s}" "unit_api_${s}" "test_unit_api_${s}" \
+                   "${OTHERS}/bin/MEDUSA_buddy_doubles_${s}" build "${OTHERS}" "medusa_buddy_doubles_${s}"
+    done
+    probe_leaf "${OTHERS}" gmp unit_leaf_gmp test_unit_leaf_gmp \
+               "${OTHERS}/bin/MEDUSA_buddy_gmp" build "${OTHERS}" medusa_buddy_gmp
+else
+    for s in f32 f64 f80 gmp; do
+        skip "build-${s}"; skip "unit-${s}"; skip "grover-${s}"; skip "circuits-${s}"
+    done
+fi
+
+# Configuring f128 compiles and links a small f128 program first
+# (cmake/check_f128.c), so where f128 cannot work the configure stops with the
+# reason. It is part of the f128 build step, whose log then shows it.
+F128="${PROBE}/f128"
+build_f128() {
+    configure "${F128}" -DMEDUSA_FLOAT_TYPES=f128 -DMEDUSA_GMP=OFF && build "${F128}" medusa_buddy_doubles_f128
+}
+probe_leaf "${F128}" f128 unit_api_f128 test_unit_api "${F128}/bin/MEDUSA_buddy_doubles_f128" build_f128
+
+# f128 needs no libquadmath any more; make sure nothing links it back.
+if [ -x "${F128}/bin/MEDUSA_buddy_doubles_f128" ]; then
+    # The inspection has to succeed: an empty listing would pass the grep
+    # without having looked at the binary.
+    step no-libquadmath-f128 bash -c '
+        if command -v readelf > /dev/null; then deps=$(readelf -d "$1") || exit 1
+        elif command -v otool > /dev/null; then deps=$(otool -L "$1") || exit 1
+        else echo "neither readelf nor otool available"; exit 1
+        fi
+        echo "${deps}"
+        ! grep -q quadmath <<< "${deps}"' _ "${F128}/bin/MEDUSA_buddy_doubles_f128"
+fi
+
+{
+    cc="${CC:-cc}"   # what CMake picks without CC
+    ldbl=$("${cc}" -dM -E -x c /dev/null 2>/dev/null | awk '$2 == "__LDBL_MANT_DIG__" { print $3 }')
+    case "${ldbl}" in
+        64)  f80_note="80-bit" ;;
+        53)  f80_note="= f64, long double is double" ;;
+        113) f80_note="128-bit, long double is binary128" ;;
+        *)   f80_note="long double with ${ldbl:-?}-bit mantissa" ;;
+    esac
+    gmp=$(echo '#include <gmp.h>' | "${cc}" -dM -E -x c - 2>/dev/null | awk '
+          $2 == "__GNU_MP_VERSION" { a = $3 } $2 == "__GNU_MP_VERSION_MINOR" { b = $3 }
+          $2 == "__GNU_MP_VERSION_PATCHLEVEL" { c = $3 } END { if (a != "") print a "." b "." c }')
+    echo "### ${PLATFORM:-$(uname -sm)}"
+    echo
+    echo "$("${cc}" --version 2>/dev/null | head -1); $(cmake --version 2>/dev/null | head -1); GMP ${gmp:-?}; $(uname -m)"
+    echo
+    if [ "${f80_note}" != "80-bit" ]; then
+        echo "f80 builds \`long double\`, which here is ${f80_note}: that row does not test 80-bit extended precision."
+        echo
+    fi
+    echo "| leaf | build | unit | grover | circuits |"
+    echo "|---|---|---|---|---|"
+    for s in f32 f64 f80 f128 gmp; do
+        row="| ${s}"
+        # f80 is whatever `long double` is: x87 80-bit extended only on x86.
+        [ "${s}" = f80 ] && row+=" (${f80_note})"
+        row+=" "
+        for k in build unit grover circuits; do
+            for i in "${!names[@]}"; do
+                [ "${names[$i]}" = "${k}-${s}" ] && row+="| ${results[$i]} "
+            done
+        done
+        echo "${row}|"
+    done
+    for i in "${!names[@]}"; do
+        [ "${names[$i]}" = no-libquadmath-f128 ] && { echo; echo "f128 binary free of libquadmath: ${results[$i]}"; }
+    done
+    echo
+} | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+exit "${unexpected}"
