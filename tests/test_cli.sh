@@ -96,6 +96,10 @@ check "cli-bad-seed"        nonzero   "Invalid seed" \
       "${BIN}" --file "${ROOT}/tests/qasm/metamorphic/identity_h2.qasm" -m --seed 12x
 check "cli-negative-seed"   nonzero   "Invalid seed" \
       "${BIN}" --file "${ROOT}/tests/qasm/metamorphic/identity_h2.qasm" -m --seed -1
+check "cli-blank-negative-seed" nonzero "Invalid seed" \
+      "${BIN}" --file "${ROOT}/tests/qasm/metamorphic/identity_h2.qasm" -m --seed " -1"
+check "cli-plus-seed"       nonzero   "Invalid seed" \
+      "${BIN}" --file "${ROOT}/tests/qasm/metamorphic/identity_h2.qasm" -m --seed +5
 check "cli-empty-seed"      nonzero   "Invalid seed" \
       "${BIN}" --file "${ROOT}/tests/qasm/metamorphic/identity_h2.qasm" -m --seed ""
 check "cli-seed-too-large"  nonzero   "Invalid seed" \

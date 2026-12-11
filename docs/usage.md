@@ -79,7 +79,7 @@ Sampled results:
 
 `--measure FILE` writes the samples to a file instead. Without `--measure`, `measure` statements have no effect, and `res.dot` holds the state before measurement.
 
-The samples come from MEDUSA's own random number generator, so a run gives the same samples on every platform. `--seed N` picks another sequence (the default is 1).
+The samples come from MEDUSA's own random number generator, so a seed gives the same random draws on every platform, and the same samples as long as the probabilities match: the same leaf type, built so that it rounds the same way. With another leaf type, a draw that falls within rounding error of a probability boundary can go the other way. `--seed N` picks another sequence (the default is 1).
 
 ## Time, memory and numerical error
 
