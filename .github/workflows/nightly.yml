@@ -57,10 +57,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              libgmp-dev cmake g++ python3
+        run: bash .github/scripts/apt-install.sh libgmp-dev cmake g++ python3
 
       - name: Show toolchain
         run: |
@@ -95,10 +92,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              libgmp-dev cmake g++ python3
+        run: bash .github/scripts/apt-install.sh libgmp-dev cmake g++ python3
 
       - name: Configure
         run: cmake --preset release -DMEDUSA_CXX_GATES=OFF -DMEDUSA_TEST_TIMEOUT_MAX=2100
@@ -127,10 +121,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              libgmp-dev cmake g++ python3
+        run: bash .github/scripts/apt-install.sh libgmp-dev cmake g++ python3
 
       # Still on the Makefile: test_mutation.sh rebuilds each mutant with make.
       # It moves to CMake before the Makefile is removed.
