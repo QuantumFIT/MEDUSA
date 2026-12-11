@@ -9,13 +9,23 @@ name: Code quality
 # The badge in README.md shows this workflow on devel, i.e. whether the last
 # push there added findings.
 
+# Description edits are named so the "Code quality" job can tell them from
+# real runs. An empty run-name falls back to the default name.
+run-name: ${{ (github.event.action == 'edited' && !github.event.changes.base) && format('[description edit] {0}', github.event.pull_request.title) || '' }}
+
 on:
   # Every pull request, whatever its base, so that stacked PRs are checked
   # against the PR below them. `edited` too: retargeting a PR (a stacked one,
   # once the PR below it merges) changes what it is compared against without
-  # a push. A title or description edit then reruns the check as well; the
-  # run is not skipped for those, as a skipped run would cancel (concurrency)
-  # and replace the result of one still in progress.
+  # a push.
+  #
+  # Every other edit (title, description) is a "description edit": nothing
+  # is collected, but the run cannot simply be skipped. Its checks replace
+  # the earlier ones on the same commit, and a skipped required check counts
+  # as passed, so a skip would turn a failed "Code quality" green. Instead
+  # the run gets its own concurrency group (so it cancels nothing), skips
+  # the collection jobs, and its "Code quality" job reports the outcome of
+  # the latest real run on the same commit, waiting for it if needed.
   pull_request:
     types: [opened, synchronize, reopened, edited]
   push:
@@ -26,12 +36,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.event.action == 'edited' && !github.event.changes.base) && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   check:
     name: ${{ matrix.name }}
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -122,6 +133,7 @@ jobs:
   # the collectors' refusal of failed tool runs, and the base it picks.
   script-tests:
     name: Script tests
+    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -138,8 +150,44 @@ jobs:
     if: ${{ !cancelled() }}
     needs: [check, script-tests]
     runs-on: ubuntu-latest
+    # Long enough to wait for a real run that is still going.
+    timeout-minutes: 50
+    permissions:
+      actions: read
     steps:
+      - name: Outcome of the latest real run (description edit)
+        if: ${{ github.event.action == 'edited' && !github.event.changes.base }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          # The runs of this workflow on the PR's head commit, minus this
+          # run and other description edits; the newest one decides.
+          query='[.workflow_runs[]
+                  | select(.path == ".github/workflows/code-quality.yml")
+                  | select(.id != ($me | tonumber))
+                  | select(.display_title | startswith("[description edit]") | not)]
+                 | sort_by(.created_at) | last
+                 | if . == null then "none" else "\(.status) \(.conclusion // "-") \(.html_url)" end'
+          while :; do
+            out=$(gh api "repos/${REPO}/actions/runs?head_sha=${HEAD_SHA}&event=pull_request&per_page=100" \
+                  | jq -r --arg me "${RUN_ID}" "${query}") || out=error
+            read -r status conclusion url <<< "${out}"
+            case "${status}" in
+              completed) break ;;
+              none) echo "No code-quality run on ${HEAD_SHA} to report; push or re-run to check it."; exit 1 ;;
+              error) echo "Could not list the runs; retrying." ;;
+              *) echo "Waiting for ${url} (${status})." ;;
+            esac
+            sleep 30
+          done
+          echo "Latest run on ${HEAD_SHA}: ${url} - ${conclusion}"
+          [ "${conclusion}" = "success" ]
+
       - name: All checks passed
+        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}
         run: |
           if [ "${{ needs.check.result }}" != "success" ] || [ "${{ needs.script-tests.result }}" != "success" ]; then
             echo "A code-quality check found new problems or failed to run: ${{ needs.check.result }}; script tests: ${{ needs.script-tests.result }}"
