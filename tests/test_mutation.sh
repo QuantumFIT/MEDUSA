@@ -11,6 +11,11 @@ source "${ROOT}/tests/test_summary.sh"
 summary_init
 
 NPROC="$(nproc 2>/dev/null || echo 4)"
+# A build tree of its own, with only the variant the mutants are checked on:
+# MoToBuddy, f128, C gates. Each mutant is an incremental rebuild of it (the
+# mutated and the restored sources are newer than their objects).
+BUILD_DIR="${MEDUSA_MUTATION_BUILD:-${ROOT}/build/mutation}"
+BIN="${BUILD_DIR}/bin"   # bin/Release under a multi-config generator, see below
 WORKDIR="${TMPDIR:-/tmp}/medusa_mut_$$"
 mkdir -p "${WORKDIR}/bak"
 trap 'restore_all; rm -rf "${WORKDIR}"' EXIT
@@ -53,23 +58,22 @@ open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
 PY
 }
 
-rebuild_unit() {
-    rm -f obj/release/buddy_doubles_f128/gates.o \
-          obj/release/buddy_doubles_f128/mtbdd.o \
-          obj/release/buddy_doubles_f128/interface_motobuddy.o \
-          obj/release/leaf_reim_double_f128.o \
-          test_unit_api \
-          test_grover_f128
-    make buddy_doubles_f128 test_unit_api LEAF_FLOAT_TYPE=3 -j"${NPROC}" >/dev/null 2>&1
+configure() {
+    cmake -S "${ROOT}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release \
+          -DMEDUSA_FLOAT_TYPES=f128 -DMEDUSA_GMP=OFF -DMEDUSA_CXX_GATES=OFF >/dev/null
 }
 
-run_unit() { ./test_unit_api >/dev/null 2>&1; }
+# --config: a multi-config generator (CMAKE_GENERATOR="Ninja Multi-Config")
+# builds Release only when asked, and into bin/Release.
+build() { cmake --build "${BUILD_DIR}" --config Release -j "${NPROC}" --target "$@" >/dev/null 2>&1; }
+
+rebuild_unit() { build test_unit_api; }
+
+# The harnesses open their inputs relative to the repository root.
+run_unit() { "${BIN}/test_unit_api" >/dev/null 2>&1; }
 
 run_grover_f128() {
-    # Rebuild grover binary against mutated objects already built by rebuild_unit
-    rm -f test_grover_f128
-    make ./test_grover_f128 LEAF_FLOAT_TYPE=3 -j"${NPROC}" >/dev/null 2>&1
-    ./test_grover_f128 >/dev/null 2>&1
+    build test_grover_f128 && "${BIN}/test_grover_f128" >/dev/null 2>&1
 }
 
 record_mutant() {
@@ -122,6 +126,27 @@ run_mutant() {
 }
 
 backup_files
+
+# On the unmutated sources, so a mutant's build failure is the mutant's: a
+# tree that does not build at all stops here instead of killing every mutant.
+echo "Building ${BUILD_DIR} (MoToBuddy, f128, C gates)"
+configure
+if ! build test_unit_api test_grover_f128; then
+    echo "error: the unmutated sources do not build in ${BUILD_DIR}" >&2
+    cmake --build "${BUILD_DIR}" --config Release -j "${NPROC}" --target test_unit_api test_grover_f128 >&2 || true
+    exit 2
+fi
+if [[ -x "${BIN}/Release/test_unit_api" ]]; then
+    BIN="${BIN}/Release"
+fi
+# A mutant counts as killed when a harness fails, so the harnesses must pass
+# here: otherwise one that cannot even start would kill every mutant.
+for h in test_unit_api test_grover_f128; do
+    if ! "${BIN}/${h}" >/dev/null 2>&1; then
+        echo "error: ${BIN}/${h} fails on the unmutated sources" >&2
+        exit 2
+    fi
+done
 
 echo "MEDUSA targeted mutation testing"
 echo "(KILLED = suite detected the bug; SURVIVED = gap in tests)"
