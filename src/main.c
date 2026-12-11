@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -155,7 +156,9 @@ int main(int argc, char *argv[])
             case 'S': {
                 errno = 0;
                 unsigned long long v = strtoull(optarg, &endptr, 10);
-                if (*optarg == '\0' || *optarg == '-' || *endptr != '\0' || errno == ERANGE) {
+                // Digits only: strtoull would also take leading blanks and a sign,
+                // and turn " -1" into 2^64 - 1.
+                if (!isdigit((unsigned char)*optarg) || *endptr != '\0' || errno == ERANGE) {
                     error_exit("Invalid seed.\n");
                 }
                 seed = (uint64_t)v;
