@@ -30,6 +30,9 @@ void initInvSqrtCoeffSymb();
  * @brief Resets and frees the normal inverse square root coefficient.
  */
 void clearInvSqrtCoeffNormal();
+/** Frees the leaf's cached value blocks (see leaf_reim_double.c); after the
+ *  package's terminals are gone, i.e. after bdd_done / sylvan_quit. */
+void leafCacheRelease(void);
 
 /**
  * @brief Resets and frees the symbolic inverse square root coefficient.

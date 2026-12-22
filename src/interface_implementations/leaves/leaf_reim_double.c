@@ -50,8 +50,74 @@ static inline leaf_primitive_t* leafIm(const LEAF_TYPE* leaf) { return &leaf->pI
  * Tuple lifecycle
  */
 
+/*
+ * Free list of value blocks (issue #18).
+ *
+ * Every result of an operation gets a fresh block, and most of them are freed
+ * again almost at once: the value turns out to be zero, or MoToBuddy finds it
+ * in its terminal table already and frees the duplicate. With malloc/free that
+ * churn was several percent of a run. Freed blocks go on a list instead and
+ * allocPimpl takes from it first; the list is capped, and leafCacheRelease()
+ * (from freePackage) frees what is on it, so a finished run leaves nothing
+ * behind for leak checkers.
+ *
+ * Not on Sylvan, whose worker threads would share the list, nor under
+ * AddressSanitizer, which a reused block would keep from seeing a
+ * use-after-free. Symbolic leaves (sl_val_t, sl_map_t) keep malloc/free.
+ */
+#if !defined(SYLVAN_BACKEND) && !defined(__SANITIZE_ADDRESS__) && !defined(MEDUSA_NO_LEAF_CACHE)
+#define LEAF_CACHE 1
+#define LEAF_CACHE_MAX 4096
+typedef union pimpl_slot {
+    LEAF_TYPE_IMPL value;
+    union pimpl_slot *next;     /* while on the free list */
+} pimpl_slot_t;
+static pimpl_slot_t *g_pimpl_free_list = NULL;
+static size_t g_pimpl_free_count = 0;
+#endif
+
+static inline LEAF_TYPE_IMPL *pimpl_get(void) {
+#ifdef LEAF_CACHE
+    pimpl_slot_t *slot = g_pimpl_free_list;
+    if (slot) {
+        g_pimpl_free_list = slot->next;
+        g_pimpl_free_count--;
+        return &slot->value;
+    }
+    slot = malloc(sizeof(pimpl_slot_t));
+    return slot ? &slot->value : NULL;
+#else
+    return malloc(sizeof(LEAF_TYPE_IMPL));
+#endif
+}
+
+/** Returns a block whose contents are already cleared. */
+static inline void pimpl_put(LEAF_TYPE_IMPL *p) {
+#ifdef LEAF_CACHE
+    if (g_pimpl_free_count < LEAF_CACHE_MAX) {
+        pimpl_slot_t *slot = (pimpl_slot_t *)p;
+        slot->next = g_pimpl_free_list;
+        g_pimpl_free_list = slot;
+        g_pimpl_free_count++;
+        return;
+    }
+#endif
+    free(p);
+}
+
+void leafCacheRelease(void) {
+#ifdef LEAF_CACHE
+    while (g_pimpl_free_list) {
+        pimpl_slot_t *next = g_pimpl_free_list->next;
+        free(g_pimpl_free_list);
+        g_pimpl_free_list = next;
+    }
+    g_pimpl_free_count = 0;
+#endif
+}
+
 static inline void allocPimpl(LEAF_TYPE* result) {
-    result->pImpl = malloc(sizeof(LEAF_TYPE_IMPL)); // leaf_reim_double.c:50
+    result->pImpl = pimpl_get();
     if (!result->pImpl) exit(1);
     init_generic(result->pImpl->re);
     init_generic(result->pImpl->im);
@@ -99,7 +165,7 @@ void freePimpl(void* leafraw) {
         MEDUSA_DBG(.cat = MEDUSA_DBG_LEAF, .evt = "classic_free", .where = "freePimpl");
         clear_generic(leaf->pImpl->re);
         clear_generic(leaf->pImpl->im);
-        free(leaf->pImpl);
+        pimpl_put(leaf->pImpl);
         leaf->pImpl = NULL;
         medusa_mem_note_pimpl_free();
     }
@@ -244,7 +310,7 @@ LEAF_TYPE addLeaf(LEAF_TYPE a, LEAF_TYPE b) {
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
         clear_generic(result.pImpl->re);
         clear_generic(result.pImpl->im);
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
     
@@ -264,7 +330,7 @@ LEAF_TYPE addLeafS(LEAF_TYPE a, LEAF_TYPE b) {
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
         clear_generic(result.pImpl->re);
         clear_generic(result.pImpl->im);
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
 
@@ -291,7 +357,7 @@ LEAF_TYPE subLeaf(LEAF_TYPE a, LEAF_TYPE b) {
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
         clear_generic(result.pImpl->re);
         clear_generic(result.pImpl->im);
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
     return result;
@@ -311,7 +377,7 @@ LEAF_TYPE subLeafS(LEAF_TYPE a, LEAF_TYPE b) {
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
         clear_generic(result.pImpl->re);
         clear_generic(result.pImpl->im);
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
 
@@ -491,7 +557,7 @@ LEAF_TYPE ry_low_leaf(LEAF_TYPE low, LEAF_TYPE high, size_t param) {
     sub_generic(result.pImpl->im, tmp1, tmp2);
     snap_pimpl(result.pImpl);
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
     return result;
@@ -518,7 +584,7 @@ LEAF_TYPE ry_high_leaf(LEAF_TYPE low, LEAF_TYPE high, size_t param) {
     add_generic(result.pImpl->im, tmp1, tmp2);
     snap_pimpl(result.pImpl);
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
     return result;
@@ -545,7 +611,7 @@ LEAF_TYPE rx_low_leaf(LEAF_TYPE low, LEAF_TYPE high, size_t param) {
     sub_generic(result.pImpl->im, tmp1, tmp2);
     snap_pimpl(result.pImpl);
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
     return result;
@@ -572,7 +638,7 @@ LEAF_TYPE rx_high_leaf(LEAF_TYPE low, LEAF_TYPE high, size_t param) {
     sub_generic(result.pImpl->im, tmp1, tmp2);
     snap_pimpl(result.pImpl);
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
     return result;
@@ -598,7 +664,7 @@ LEAF_TYPE rz_low_leaf(LEAF_TYPE l, size_t param) {
 
     snap_pimpl(result.pImpl);
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
     return result;
@@ -623,7 +689,7 @@ LEAF_TYPE rz_high_leaf(LEAF_TYPE l, size_t param) {
     add_generic(result.pImpl->im, tmp1, tmp2);
     snap_pimpl(result.pImpl);
     if (LEAF_S_IS_ZERO(result.pImpl->re[0]) && LEAF_S_IS_ZERO(result.pImpl->im[0])) {
-        free(result.pImpl); medusa_mem_note_pimpl_free();
+        pimpl_put(result.pImpl); medusa_mem_note_pimpl_free();
         return (LEAF_TYPE){ .pImpl = NULL };
     }
     return result;

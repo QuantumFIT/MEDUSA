@@ -984,6 +984,10 @@ void clearInvSqrtCoeffSymb() {
     g_sqrt_coeff_symb_live = 0;
 }
 
+/* The double leaves keep a free list of value blocks (#18); this leaf has none
+ * yet (its allocation churn is #37). */
+void leafCacheRelease(void) {}
+
 void clearInvSqrtCoeffNormal() {
     if (!g_sqrt_coeff_normal_live) return;
     mpz_clear(globalSquareRootCoeff);
