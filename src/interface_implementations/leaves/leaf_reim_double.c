@@ -82,10 +82,9 @@ static inline LEAF_TYPE_IMPL *pimpl_get(void) {
     if (slot) {
         g_pimpl_free_list = slot->next;
         g_pimpl_free_count--;
-        return &slot->value;
+        return (LEAF_TYPE_IMPL *)slot;      /* value is the union: same address */
     }
-    slot = malloc(sizeof(pimpl_slot_t));
-    return slot ? &slot->value : NULL;
+    return (LEAF_TYPE_IMPL *)malloc(sizeof(pimpl_slot_t));
 #else
     return malloc(sizeof(LEAF_TYPE_IMPL));
 #endif
