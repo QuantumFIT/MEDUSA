@@ -228,6 +228,24 @@ class Compare(InTempDir):
         self.assertEqual(rc, 0)
         self.assertNotIn("::error", out)
 
+    def test_base_not_collected_passes_with_a_notice(self):
+        self.files([], [("a.c", "-Wx", "m")])
+        with open("base.txt", "w", encoding="utf-8") as f:
+            f.write(cq.NOT_COLLECTED)
+        rc, out = self.run_compare()
+        self.assertEqual(rc, 0)
+        self.assertNotIn("::error", out)
+        self.assertIn("::notice title=gcc: not compared::", out)
+        self.assertIn("This change: 1 finding(s).", out)
+
+    def test_change_not_collected_fails(self):
+        self.files([], [])
+        with open("head.txt", "w", encoding="utf-8") as f:
+            f.write(cq.NOT_COLLECTED)
+        rc, out = self.run_compare()
+        self.assertEqual(rc, 1)
+        self.assertIn("::error title=gcc: not collected::", out)
+
     def test_nothing_on_either_side(self):
         self.files([], [])
         rc, out = self.run_compare()
@@ -241,6 +259,11 @@ GOOD_BUILD = done(0, "src/sim.c:3:1: warning: unused variable 'x' [-Wunused-vari
 
 
 class Collectors(InTempDir):
+    def setUp(self):
+        super().setUp()
+        # a checkout with a CMake build (see test_no_cmake_build_is_not_collected)
+        open("CMakeLists.txt", "w", encoding="utf-8").close()
+
     def collect(self, fn, fake, *args):
         with mock.patch.object(cq, "run", fake), contextlib.redirect_stdout(io.StringIO()):
             return fn(*args)
@@ -298,6 +321,26 @@ class Collectors(InTempDir):
             ("src/interface_implementations/backends/interface_sylvan.c", "-Wunused-variable",
              "unused variable 'y'"): 1})
 
+    def test_warnings_in_the_generated_wrappers_are_ours(self):
+        build = done(0, "build/code-quality/warnings-gcc/cxx_gates/gates.cpp:2:1: warning: "
+                        "extra ';' [-Wpedantic]\n"
+                        "build/code-quality/warnings-gcc/include/nlohmann/json.hpp:9:1: warning: "
+                        "extra ';' [-Wpedantic]\n")
+        fake = FakeRun([(CONFIGURE, done()), (BUILD, build)])
+        self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
+        self.assertEqual(cq.read("w.txt"), {
+            ("build/code-quality/warnings-gcc/cxx_gates/gates.cpp", "-Wpedantic", "extra ';'"): 1})
+
+    def test_no_cmake_build_is_not_collected(self):
+        # a base from before the CMake build (main): marked, nothing run
+        os.remove("CMakeLists.txt")
+        for fn, args in ((cq.collect_warnings, ("gcc", "w.txt")), (cq.collect_cppcheck, ("w.txt",))):
+            with self.subTest(fn.__name__):
+                fake = FakeRun([])
+                self.collect(fn, fake, *args)
+                self.assertEqual(fake.calls, [])
+                self.assertIsNone(cq.read("w.txt"))
+
     def test_warnings_failed_configure(self):
         fake = FakeRun([(CONFIGURE, done(1, "CMake Error: f128 needs libquadmath\n")), (BUILD, GOOD_BUILD)])
         with self.assertRaises(SystemExit) as e:
@@ -325,17 +368,25 @@ class Collectors(InTempDir):
             {"arguments": ["/usr/bin/c++", "-o", "g.o", "-c", "/w/build/cxx_gates/gates.cpp"],
              "file": "/w/build/cxx_gates/gates.cpp"},
             {"command": "clang -x c++ -c src/htab.c", "file": "src/htab.c"},
+            # a .c file through a C++ driver is C++ (USE_CXX=1, LANGUAGE CXX)
+            {"command": "/usr/bin/x86_64-linux-gnu-g++ -c src/gates.c", "file": "src/gates.c"},
+            # an entry with a directory of its own
+            {"command": "cc -I../src/inc -include ../src/h.h -c src/x.c", "file": "src/x.c", "directory": "/w/b"},
             # the dependencies' own units, and non-C sources, are not analysed
             {"command": "cc -c /w/build/t/_deps/motobuddy-src/src/bdd.c", "file": "/w/build/t/_deps/motobuddy-src/src/bdd.c"},
             {"command": "cc -c lib/a.s", "file": "lib/a.s"},
         ]
         with open(os.path.join(tree, "compile_commands.json"), "w", encoding="utf-8") as f:
-            json.dump([dict(e, directory="/w") for e in entries], f)
+            json.dump([{"directory": "/w", **e} for e in entries], f)
         self.assertEqual(cq.compile_commands(tree), [
-            ("src/sim.c", "c", ["-Isrc", "-Isrc/inc", "-DLEAF=3", "-DX", "-I/opt/i", "-I/opt/j"], ["src/h.h"]),
-            ("src/sim_mosf.cpp", "c++", ["-DUSE_MOSF"], []),
+            # relative paths are relative to the entry's directory
+            ("/w/src/sim.c", "c", ["-I/w/src", "-I/w/src/inc", "-DLEAF=3", "-DX", "-I/opt/i", "-I/opt/j"],
+             ["/w/src/h.h"]),
+            ("/w/src/sim_mosf.cpp", "c++", ["-DUSE_MOSF"], []),
             ("/w/build/cxx_gates/gates.cpp", "c++", [], []),
-            ("src/htab.c", "c++", [], []),
+            ("/w/src/htab.c", "c++", [], []),
+            ("/w/src/gates.c", "c++", [], []),
+            ("/w/b/src/x.c", "c", ["-I/w/src/inc"], ["/w/src/h.h"]),
         ])
 
     def test_compile_commands_missing(self):

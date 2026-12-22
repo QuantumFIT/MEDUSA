@@ -406,7 +406,8 @@ both, as clang cannot build f128 on `devel` yet), cppcheck
 backends and the C++ gate path, as `compile_commands.json` of a CMake tree
 lists them; a file cppcheck gives up on fails the check), and shellcheck
 (`-S warning`, every tracked `*.sh`). Findings in third-party code (MoToBuddy,
-Sylvan, Lace, which FetchContent puts under `build/`) are left out. A check
+Sylvan, Lace, which FetchContent puts in each collector tree's `_deps/` and
+`include/`) are left out. A check
 fails only on findings the change adds; the existing ones are listed in the
 job summary. Findings are compared by file, kind and message, not by line, so
 unrelated edits that move code do not count as new; what is compared is how
@@ -425,7 +426,10 @@ whose `origin` lacks the target or is behind it, set `BASE_REMOTE` (e.g.
 `upstream`) too. CI collects on the change merged into its target, while the
 recipe collects on the branch as it is, so merge or rebase the target into the
 branch first; otherwise a finding the target has since fixed shows as new.
-Both sides use the change's script (the base's may differ, or predate it), and
+A base without a `CMakeLists.txt` (`main`, until the CMake build reaches it)
+has nothing collected on it: the compiler checks pass there with a notice
+saying nothing was compared. Both sides use the change's script (the base's
+may differ, or predate it), and
 each side builds its own trees, so a change to a pinned dependency is compared
 against the base's own pin. Each check is then compared on its own.
 The recipe runs in a subshell under `set -eu`, so any failure - an unknown
