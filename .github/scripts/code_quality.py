@@ -149,7 +149,14 @@ def configure(name, options, compiler="gcc", flags=""):
     warns) again, whatever an earlier collection left there."""
     cc, cxx = ("gcc", "g++") if compiler == "gcc" else ("clang", "clang++")
     tree = os.path.join(BUILD_ROOT, name)
-    shutil.rmtree(tree, ignore_errors=True)
+    # A tree that could not be removed would let make reuse its objects without
+    # printing their warnings again, so its report would show them as fixed.
+    try:
+        shutil.rmtree(tree)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        sys.exit(f"cannot remove the previous tree {tree}: {e}")
     cmd = ["cmake", "-S", ".", "-B", tree, "-G", "Unix Makefiles",
            "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_C_COMPILER={cc}", f"-DCMAKE_CXX_COMPILER={cxx}",
            f"-DCMAKE_C_FLAGS={flags}", f"-DCMAKE_CXX_FLAGS={flags}",

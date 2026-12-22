@@ -275,6 +275,16 @@ class Collectors(InTempDir):
         self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
         self.assertFalse(os.path.exists(stale))
 
+    def test_warnings_tree_that_cannot_be_removed(self):
+        os.makedirs(os.path.join("build", "code-quality", "warnings-gcc"))
+        fake = FakeRun([(CONFIGURE, done()), (BUILD, GOOD_BUILD)])
+        with mock.patch.object(cq.shutil, "rmtree", side_effect=PermissionError(13, "Permission denied")), \
+             self.assertRaises(SystemExit) as e:
+            self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
+        self.assertIn("cannot remove the previous tree", str(e.exception.code))
+        self.assertEqual(fake.calls, [])            # neither configured nor built
+        self.assertFalse(os.path.exists("w.txt"))
+
     def test_warnings_third_party_dropped(self):
         # Sylvan's and Lace's headers are compiled into interface_sylvan.c
         build = done(0, "build/code-quality/warnings-gcc/_deps/sylvan-src/src/sylvan_mtbdd.h:7:3: warning: "
