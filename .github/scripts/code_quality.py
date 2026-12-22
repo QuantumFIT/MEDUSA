@@ -21,66 +21,62 @@ the same location count once.
   code_quality.py base --event E [--pr-base SHA] [--before SHA]
                                                            what to compare against
 
-Each collector runs in the current directory, which must be a MEDUSA checkout
-with MoToBuddy and Sylvan initialised (make init init-sylvan).
+Each collector runs in the current directory, which must be a MEDUSA checkout.
+The compiler collectors configure fresh CMake trees under build/code-quality/
+(FetchContent clones MoToBuddy, Sylvan and Lace into each, so git and network
+access are needed); shellcheck needs only the checkout.
 """
 import argparse
 import os
 import re
+import json
 import shlex
+import shutil
 import subprocess  # nosec B404
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-# -Wall -Wextra on top of the release optimisation level: several warnings
-# (maybe-uninitialized, for one) only appear with the optimiser on. LTO is off
-# so that every warning is reported at compile time, once per file.
-WARN_CFLAGS = "-O2 -g -Wall -Wextra"
+# Added to the Release flags (-O2 -g): several warnings (maybe-uninitialized,
+# for one) only appear with the optimiser on. LTO is off so that every warning
+# is reported at compile time, once per file.
+WARN_FLAGS = "-Wall -Wextra"
 
-# What each compiler builds (make arguments). Every leaf type compiles the
-# shared sources with different macros, so all of them are built, on both
-# backends: MoToBuddy and Sylvan (interface_sylvan.c, sylvan_compat/). Sylvan
-# has no per-type targets, so its float types are LEAF_FLOAT_TYPE 0-3
-# (f32, f64, f80, f128). clang has no __float128 support on devel yet (no
-# libquadmath), and the C++ gates need GCC's -fext-numeric-literals, so clang
-# builds the rest.
-SYLVAN_FLOAT_BUILDS = [["sylvan_doubles", f"LEAF_FLOAT_TYPE={t}"] for t in range(4)]
-BUILDS = {
-    "gcc": [
-        ["buddy_doubles_all", "buddy_gmp"],
-        ["buddy_doubles_f128", "USE_CXX=1"],
-        *SYLVAN_FLOAT_BUILDS,
-        ["sylvan_gmp"],
-    ],
-    "clang": [
-        ["buddy_doubles_f32", "buddy_doubles_f64", "buddy_doubles_f80", "buddy_gmp"],
-        *SYLVAN_FLOAT_BUILDS[:3],
-        ["sylvan_gmp"],
-    ],
+# Where the collectors configure their CMake trees, one per collection,
+# relative to the checkout.
+BUILD_ROOT = os.path.join("build", "code-quality")
+
+# The variants each tree builds (MEDUSA's CMake options). Every leaf type
+# compiles the shared sources with different macros, so all of them are built,
+# on both backends: MoToBuddy and Sylvan (interface_sylvan.c, sylvan_compat/),
+# and the C++ gate path (gates.c compiled as C++, and sim_mosf.cpp). clang has
+# no __float128 support on devel yet (no libquadmath), and the C++ gates need
+# GCC's -fext-numeric-literals, so clang builds the rest. The test harnesses
+# are not built.
+WARNING_TREES = {
+    "gcc": {"MEDUSA_FLOAT_TYPES": "f32;f64;f80;f128", "MEDUSA_GMP": "ON",
+            "MEDUSA_CXX_GATES": "ON", "MEDUSA_SYLVAN": "ON"},
+    "clang": {"MEDUSA_FLOAT_TYPES": "f32;f64;f80", "MEDUSA_GMP": "ON",
+              "MEDUSA_CXX_GATES": "OFF", "MEDUSA_SYLVAN": "ON"},
 }
 
-# Builds whose compile commands cppcheck replays (make arguments): one per leaf
-# backend and BDD package, as the same sources are compiled with different
-# force-included (-include) headers, and the C++ build (USE_CXX=1), which
-# compiles gates.c as C++ and adds sim_mosf.cpp. Units that two builds compile
-# alike are analysed once.
-CPPCHECK_VARIANTS = [
-    ["buddy_doubles_f128"],
-    ["buddy_gmp"],
-    ["buddy_doubles_f128", "USE_CXX=1"],
-    ["sylvan_doubles"],
-    ["sylvan_gmp"],
-]
+# The tree whose compile commands cppcheck replays: one float type and GMP,
+# as the same sources are compiled with different force-included (-include)
+# headers for the two leaf representations, on both backends, with the C++
+# gate path. Only configured: compile_commands.json and the headers the
+# dependencies generate (nlohmann/json, lace.h) exist once CMake has run.
+# Units that two variants compile alike are analysed once.
+CPPCHECK_TREE = {"MEDUSA_FLOAT_TYPES": "f128", "MEDUSA_GMP": "ON",
+                 "MEDUSA_CXX_GATES": "ON", "MEDUSA_SYLVAN": "ON"}
 
 # Where the findings of third-party code land, as paths norm_path returns:
-# MoToBuddy, Sylvan and Lace, and the headers they bundle (nlohmann/json).
-# Neither the compiler warnings nor cppcheck's findings in them are this
-# repository's to fix.
-THIRD_PARTY = ("lib/",)
+# MoToBuddy, Sylvan and Lace, and the headers they bundle (nlohmann/json),
+# which FetchContent puts in each tree's _deps/ (and include/), and lib/,
+# where the Makefile's `make init` put them. Neither the compiler warnings nor
+# cppcheck's findings in them are this repository's to fix. Nothing of
+# MEDUSA's own is in build/: the C++ gate wrappers there only #include src/.
+THIRD_PARTY = ("lib/", "build/")
 
-C_COMPILERS = ("gcc", "cc", "clang")
-CXX_COMPILERS = ("g++", "c++", "clang++")
 CXX_SOURCES = (".cpp", ".cc", ".cxx")
 
 # cppcheck reports these when it gave up on a file (or never got past its
@@ -138,8 +134,8 @@ def run(cmd, check=False, **kw):
     """Run cmd (a list, no shell) and echo it, as `set -x` would.
 
     The only place this script starts a process. The commands are fixed tool
-    names (make, cppcheck, shellcheck, git) with arguments taken from the
-    repository itself (`make -n`, `git ls-files`), run in CI on the
+    names (cmake, cppcheck, shellcheck, git) with arguments taken from the
+    repository itself (compile_commands.json, `git ls-files`), run in CI on the
     repository's own checkout. Most callers read the exit status themselves,
     hence check=False by default.
     """
@@ -147,70 +143,85 @@ def run(cmd, check=False, **kw):
     return subprocess.run(cmd, check=check, **kw)  # nosec B603 # nosemgrep
 
 
-def collect_warnings(compiler, out):
+def configure(name, options, compiler="gcc", flags=""):
+    """Configures a fresh CMake tree BUILD_ROOT/name with the given MEDUSA
+    options and returns its path. Fresh, so that every unit compiles (and
+    warns) again, whatever an earlier collection left there."""
     cc, cxx = ("gcc", "g++") if compiler == "gcc" else ("clang", "clang++")
+    tree = os.path.join(BUILD_ROOT, name)
+    shutil.rmtree(tree, ignore_errors=True)
+    cmd = ["cmake", "-S", ".", "-B", tree, "-G", "Unix Makefiles",
+           "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_C_COMPILER={cc}", f"-DCMAKE_CXX_COMPILER={cxx}",
+           f"-DCMAKE_C_FLAGS={flags}", f"-DCMAKE_CXX_FLAGS={flags}",
+           "-DMEDUSA_LTO=OFF", "-DMEDUSA_TESTS=OFF", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+           *(f"-D{k}={v}" for k, v in options.items())]
+    res = run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if res.returncode != 0:
+        print(res.stdout[-4000:])
+        sys.exit(f"cmake could not configure {tree} ({res.returncode})")
+    return tree
+
+
+def collect_warnings(compiler, out):
     findings = []
-    # A failed clean would leave objects that the builds below reuse without
-    # compiling them again, and so without their warnings.
-    run(["make", "clean-artifacts"], check=True, stdout=subprocess.DEVNULL)
-    for targets in BUILDS[compiler]:
-        # --output-sync keeps each compiler's output in one piece: with -j,
-        # interleaved diagnostics turn into lines no pattern can parse.
-        cmd = ["make", "-k", f"-j{os.cpu_count() or 2}", "--output-sync=target", "LTO=0",
-               f"CC={cc}", f"CXX={cxx}", f"CFLAGS={WARN_CFLAGS}", *targets]
-        res = run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        for line in res.stdout.splitlines():
-            m = GCC_WARNING.match(line)
-            if m and not norm_path(m["file"]).startswith(THIRD_PARTY):
-                findings.append((norm_path(m["file"]), m["loc"], m["flag"] or "-W", norm_msg(m["msg"])))
-        if res.returncode != 0:
-            # A build that stops early would just report fewer warnings and so
-            # look like an improvement. The errors come first: with make -k
-            # they can be anywhere in the output, not just at its end.
-            lines = res.stdout.splitlines()
-            errors = [i for i, line in enumerate(lines)
-                      if re.search(r"\berror\b|undefined reference|\*\*\*", line)]
-            for i in errors[:40]:
-                print("\n".join(lines[max(0, i - 2):i + 3]))
-                print("--")
-            print(res.stdout[-4000:])
-            sys.exit(f"build failed: {' '.join(targets)}")
+    tree = configure(f"warnings-{compiler}", WARNING_TREES[compiler], compiler, WARN_FLAGS)
+    # -k: report every unit's warnings, not just those built before a failure
+    # (which fails the collection anyway, below). --output-sync keeps each
+    # unit's output in one piece: with -j, interleaved diagnostics turn into
+    # lines no pattern can parse.
+    cmd = ["cmake", "--build", tree, f"-j{os.cpu_count() or 2}", "--", "-k", "--output-sync=target"]
+    res = run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in res.stdout.splitlines():
+        m = GCC_WARNING.match(line)
+        if m and not norm_path(m["file"]).startswith(THIRD_PARTY):
+            findings.append((norm_path(m["file"]), m["loc"], m["flag"] or "-W", norm_msg(m["msg"])))
+    if res.returncode != 0:
+        # A build that stops early would just report fewer warnings and so
+        # look like an improvement. The errors come first: with make -k
+        # they can be anywhere in the output, not just at its end.
+        lines = res.stdout.splitlines()
+        errors = [i for i, line in enumerate(lines)
+                  if re.search(r"\berror\b|undefined reference|\*\*\*", line)]
+        for i in errors[:40]:
+            print("\n".join(lines[max(0, i - 2):i + 3]))
+            print("--")
+        print(res.stdout[-4000:])
+        sys.exit(f"build failed: {tree}")
     write(findings, out)
 
 
-def compile_commands(make_args):
+def compile_commands(tree):
     """(source, language, -I/-D flags, -include headers) for every C and C++
-    unit that `make -Bn *make_args` compiles; language is "c" or "c++"."""
-    what = " ".join(make_args)
-    res = run(["make", "-Bn", *make_args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    # make can print some commands and then fail; analysing that partial list
-    # would let the check pass on code it never saw.
-    if res.returncode != 0:
-        sys.exit(f"make -Bn {what} failed ({res.returncode}):\n{res.stderr}")
+    unit of MEDUSA's own in tree's compile_commands.json; language is "c" or
+    "c++". The dependencies' units (in _deps/) are left out: their findings
+    are not this repository's, and analysing them would only take time."""
+    path = os.path.join(tree, "compile_commands.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            entries = json.load(f)
+    except (OSError, ValueError) as e:
+        sys.exit(f"cannot read {path}: {e}")
     units = []
-    for line in res.stdout.replace("\\\n", " ").splitlines():
-        args = shlex.split(line) if " -c " in line else []
-        if not args:
+    for entry in entries:
+        src = entry["file"]
+        if f"{os.sep}_deps{os.sep}" in src:
             continue
-        cc = os.path.basename(args[0])
-        if cc in CXX_COMPILERS or cc.endswith("-g++"):
+        if src.endswith(CXX_SOURCES):
             lang = "c++"
-        elif cc in C_COMPILERS or cc.endswith("-gcc"):
+        elif src.endswith(".c"):
             lang = "c"
         else:
             continue
-        src = args[args.index("-c") + 1]
-        if src.endswith(CXX_SOURCES):
-            lang = "c++"
-        elif not src.endswith(".c"):
-            continue
+        args = entry.get("arguments") or shlex.split(entry["command"])
         flags, includes = [], []
         it = iter(args[1:])
         for a in it:
-            if a in ("-I", "-D"):
-                flags.append(a + next(it))
+            if a in ("-I", "-D", "-isystem"):
+                flags.append(("-I" if a == "-isystem" else a) + next(it))
             elif a.startswith(("-I", "-D")):
                 flags.append(a)
+            elif a.startswith("-isystem"):
+                flags.append("-I" + a[len("-isystem"):])
             elif a == "-include":
                 includes.append(next(it))
             elif a == "-x":
@@ -220,10 +231,11 @@ def compile_commands(make_args):
 
 
 def collect_cppcheck(out):
-    """Replays each variant's compile commands through cppcheck.
+    """Replays the compile commands of CPPCHECK_TREE through cppcheck.
 
     The units are independent cppcheck runs, so they run in parallel, one per
-    CPU; their results are then read in a fixed order (variant, then unit), so
+    CPU; their results are then read in a fixed order (that of
+    compile_commands.json), so
     the report and the first failure reported do not depend on timing.
     """
     with tempfile.TemporaryDirectory() as tmp:
@@ -237,36 +249,36 @@ def collect_cppcheck(out):
         open(os.path.join(stubs, "quadmath.h"), "w", encoding="utf-8").close()
         jobs = []                                   # (src, lang, cppcheck command)
         seen = set()
-        for make_args in CPPCHECK_VARIANTS:
-            units = compile_commands(make_args)
-            if not units:
-                sys.exit(f"no compile commands found for {' '.join(make_args)}")
-            for src, lang, flags, includes in units:
-                key = (src, lang, tuple(flags), tuple(includes))
-                if key in seen:
-                    continue
-                seen.add(key)
-                # cppcheck honours only one --include, so the force-included
-                # headers go through one prelude, one per unit as they run
-                # at the same time.
-                prelude = os.path.join(tmp, f"prelude-{len(jobs)}.h")
-                with open(prelude, "w", encoding="utf-8") as f:
-                    f.writelines(f'#include "{os.path.abspath(inc)}"\n' for inc in includes)
-                std = ["--language=c++", "--std=c++17"] if lang == "c++" else ["--language=c", "--std=c11"]
-                cmd = ["cppcheck", "-q", *std, "--enable=warning,portability,performance",
-                       "--inline-suppr", "--suppress=missingIncludeSystem",
-                       # cppcheck does not know the compiler's predefined macros,
-                       # nor glibc's version, which comes from <features.h>, a
-                       # system header it does not read: without it, the f128
-                       # leaf header's "glibc 2.26 or newer" #error stops every
-                       # f128 unit. 2.39 is Ubuntu 24.04's.
-                       "-D__SIZEOF_FLOAT128__=16", "-D__GNUC__=13",
-                       "-D__GLIBC__=2", "-D__GLIBC_MINOR__=39",
-                       f"--include={prelude}",
-                       "--template={file}:{line}:{column}:{severity}:{id}:{message}", *flags,
-                       # after the build's own -I, as the system headers come
-                       f"-I{stubs}", src]
-                jobs.append((src, lang, cmd))
+        tree = configure("cppcheck", CPPCHECK_TREE)
+        units = compile_commands(tree)
+        if not units:
+            sys.exit(f"no compile commands found in {tree}")
+        for src, lang, flags, includes in units:
+            key = (src, lang, tuple(flags), tuple(includes))
+            if key in seen:
+                continue
+            seen.add(key)
+            # cppcheck honours only one --include, so the force-included
+            # headers go through one prelude, one per unit as they run
+            # at the same time.
+            prelude = os.path.join(tmp, f"prelude-{len(jobs)}.h")
+            with open(prelude, "w", encoding="utf-8") as f:
+                f.writelines(f'#include "{os.path.abspath(inc)}"\n' for inc in includes)
+            std = ["--language=c++", "--std=c++17"] if lang == "c++" else ["--language=c", "--std=c11"]
+            cmd = ["cppcheck", "-q", *std, "--enable=warning,portability,performance",
+                   "--inline-suppr", "--suppress=missingIncludeSystem",
+                   # cppcheck does not know the compiler's predefined macros,
+                   # nor glibc's version, which comes from <features.h>, a
+                   # system header it does not read: without it, the f128
+                   # leaf header's "glibc 2.26 or newer" #error stops every
+                   # f128 unit. 2.39 is Ubuntu 24.04's.
+                   "-D__SIZEOF_FLOAT128__=16", "-D__GNUC__=13",
+                   "-D__GLIBC__=2", "-D__GLIBC_MINOR__=39",
+                   f"--include={prelude}",
+                   "--template={file}:{line}:{column}:{severity}:{id}:{message}", *flags,
+                   # after the build's own -I, as the system headers come
+                   f"-I{stubs}", src]
+            jobs.append((norm_path(src), lang, cmd))
 
         def analyse(job):
             return run(job[2], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -390,7 +402,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("warnings")
-    w.add_argument("--compiler", choices=sorted(BUILDS), required=True)
+    w.add_argument("--compiler", choices=sorted(WARNING_TREES), required=True)
     w.add_argument("--out", required=True)
     for name in ("cppcheck", "shellcheck"):
         sub.add_parser(name).add_argument("--out", required=True)

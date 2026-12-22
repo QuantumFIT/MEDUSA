@@ -400,39 +400,37 @@ CUSTOM dedup free are in upstream MoToBuddy (`main`).
 
 Four checks, each run on the change *and* on the commit it is based on:
 compiler warnings with `-Wall -Wextra` (GCC: every leaf type and GMP on both
-MoToBuddy and Sylvan, and `USE_CXX=1`; clang: f32/f64/f80 and GMP on both, as
-clang cannot build f128 on `devel` yet), cppcheck
-(`--enable=warning,portability,performance`, the f128, GMP and `USE_CXX=1`
-builds on MoToBuddy and the f128 and GMP builds on Sylvan, so the C++ sources
-and the Sylvan interface too; a file cppcheck gives up on fails the check),
-and
-shellcheck (`-S warning`, every tracked `*.sh`). Findings in third-party code
-under `lib/` (MoToBuddy, Sylvan, Lace) are left out. A check fails only on
-findings the change adds; the existing ones are listed in the job
-summary. Findings are compared by file, kind and message, not by line, so
+MoToBuddy and Sylvan, and the C++ gate path; clang: f32/f64/f80 and GMP on
+both, as clang cannot build f128 on `devel` yet), cppcheck
+(`--enable=warning,portability,performance`, the f128 and GMP builds on both
+backends and the C++ gate path, as `compile_commands.json` of a CMake tree
+lists them; a file cppcheck gives up on fails the check), and shellcheck
+(`-S warning`, every tracked `*.sh`). Findings in third-party code (MoToBuddy,
+Sylvan, Lace, which FetchContent puts under `build/`) are left out. A check
+fails only on findings the change adds; the existing ones are listed in the
+job summary. Findings are compared by file, kind and message, not by line, so
 unrelated edits that move code do not count as new; what is compared is how
 many times each occurs (one per source location, however many builds report
 it), so another occurrence of an existing finding does count as new.
 
-The same script runs locally (after `make init init-sylvan`; it rebuilds the
-object trees),
-with the tools CI installs: GCC, clang, cppcheck and shellcheck. Each collector
-writes its own file. The recipe below does what CI does. It collects on the
-change and on its base: a new `git worktree` at `../base` of the PR's target
-branch as just fetched from `origin`. That is `devel`, or for a stacked PR the
-branch it targets, given as `BASE_BRANCH` (e.g. `export
+The same script runs locally, with the tools CI installs: CMake, GCC, clang,
+cppcheck and shellcheck. Each compiler collector configures a fresh CMake tree
+under `build/code-quality/` (FetchContent clones the pinned MoToBuddy, Sylvan
+and Lace into it) and writes its own file. The recipe below does what CI does.
+It collects on the change and on its base: a new `git worktree` at `../base`
+of the PR's target branch as just fetched from `origin`. That is `devel`, or
+for a stacked PR the branch it targets, given as `BASE_BRANCH` (e.g. `export
 BASE_BRANCH=feat/f128-without-quadmath` before pasting the recipe); in a fork
 whose `origin` lacks the target or is behind it, set `BASE_REMOTE` (e.g.
 `upstream`) too. CI collects on the change merged into its target, while the
 recipe collects on the branch as it is, so merge or rebase the target into the
 branch first; otherwise a finding the target has since fixed shows as new.
-Both sides use the change's script (the base's may differ, or predate it). This
-checkout's `lib/` (MoToBuddy, Sylvan and Lace) is linked into the base when both
-pin the same versions of all three, and `make init init-sylvan` runs there
-otherwise. Each check is then compared on its own.
+Both sides use the change's script (the base's may differ, or predate it), and
+each side builds its own trees, so a change to a pinned dependency is compared
+against the base's own pin. Each check is then compared on its own.
 The recipe runs in a subshell under `set -eu`, so any failure - an unknown
-`BASE_REMOTE` or `BASE_BRANCH`, `../base` already existing, a build or
-collector failing -
+`BASE_REMOTE` or `BASE_BRANCH`, `../base` already existing, a configure, build
+or collector failing -
 stops it before a comparison is made. It exits 1 if a check has new findings.
 
 ```
@@ -443,16 +441,6 @@ stops it before a comparison is made. It exits 1 if a check has new findings.
   base="$(dirname "$PWD")/base"
   git fetch "${BASE_REMOTE:-origin}" "${BASE_BRANCH:-devel}"  # the PR's target
   git worktree add --detach "$base" FETCH_HEAD  # fails if ../base exists
-  pins() {
-    sed -n 's/^MOTOBUDDY_COMMIT[[:space:]]*[:?]*=[[:space:]]*//p' "$1/Makefile" | head -1
-    sed -n 's/.*clone --branch \([^ ]*\) .*sylvan\.git.*/\1/p' "$1/Makefile" | head -1
-    sed -n 's/.*clone --branch \([^ ]*\) .*lace\.git.*/\1/p' "$1/Makefile" | head -1
-  }
-  if [ "$(pins .)" = "$(pins "$base")" ]; then
-    ln -s "$PWD/lib" "$base/lib"
-  else
-    (cd "$base" && make init init-sylvan)
-  fi
   for side in head base; do
     if [ "$side" = head ]; then dir=$PWD; else dir=$base; fi
     (cd "$dir"
