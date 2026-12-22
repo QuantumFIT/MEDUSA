@@ -729,6 +729,7 @@ test-unit-gmp: buddy_gmp $(TEST_UNIT_GMP_BIN)
 # simulated on the CI's Linux/GCC. Inspects the GMP binaries, hence the deps.
 test-build-config: buddy_gmp $(TEST_UNIT_GMP_BIN)
 	bash $(TEST_DIR)/test_build_config.sh
+	bash $(TEST_DIR)/test_f128_header.sh || [ $$? -eq 77 ]  # 77: all skipped (not GNU GCC)
 
 TEST_GROVER_SRC := $(TEST_DIR)/test_grover_matrix.c
 TEST_GROVER_BIN := $(BIN_DIR)/test_grover_$(FLOAT_SUFFIX)

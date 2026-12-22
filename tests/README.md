@@ -115,16 +115,21 @@ plain text when piped). Shared helpers: `tests/test_harness.h`, `tests/test_summ
   `inv_sqrt2_pow_generic` stores the exponent rather than computing a power.
   The rotation entry points are `abort()` stubs on this backend and are
   deliberately not exercised
-- `make test-build-config` - what the Makefile does on other compilers and C
-  libraries, simulated on Linux/GCC (`tests/test_build_config.sh`): a GCC
-  release build gets `-ffat-lto-objects`; a compiler that rejects it next to
-  `-flto` (a stand-in for Apple clang) builds without it and without the GCC
-  warning; a GCC whose test compile fails warns once; f128 compiles with GCC's
-  include directory minus `quadmath.h` (what clang on Linux sees), stops with
-  its `#error` without glibc's `*f128` functions or without any binary128
-  type, and its link passes no `-lquadmath`; and the GMP link commands pass no
+- `make test-build-config` - what the build does on other compilers and C
+  libraries, simulated on Linux/GCC. The Makefile's own part
+  (`tests/test_build_config.sh`): a GCC release build gets
+  `-ffat-lto-objects`; a compiler that rejects it next to `-flto` (a stand-in
+  for Apple clang) builds without it and without the GCC warning; a GCC whose
+  test compile fails warns once; the f128 and GMP link commands pass no
   `-lquadmath` (a Linux linker drops it with `--as-needed`, macOS has none) and
-  the GMP binaries do not depend on it. Makefile-specific, so not in CTest
+  the GMP binaries do not depend on it. The f128 leaf header's part
+  (`tests/test_f128_header.sh`, also CTest's `f128_header`): it compiles with
+  GCC's include directory minus `quadmath.h` (what clang on Linux sees), and
+  falls back to libquadmath without glibc's `*f128` functions (and stops with
+  its `#error` without either), and without any binary128 type stops too. In CTest, `no_quadmath` (`tests/test_no_quadmath.sh`) checks
+  the build tree instead of the Makefile: no link command of MEDUSA's targets
+  names quadmath and no binary in `bin/` depends on it (skipped where f128
+  falls back to libquadmath)
 - `make test-sim-errors` - `sim_file` on invalid input, called directly
   (`tests/test_sim_errors.c`): it must return a `SIM_ERR_*` status with the
   message in `info.error` instead of ending the process, leave no circuit in

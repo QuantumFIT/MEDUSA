@@ -11,21 +11,15 @@
 #                    as Apple clang does, still builds - without the flag and
 #                    without the warning meant for GCC
 #   fat-lto-warning  GCC whose test compile fails gets the warning, once
-#   f128-no-quadmath f128 compiles where <quadmath.h> is missing (clang on
-#                    Linux, macOS): it no longer needs GCC's libquadmath
-#   f128-libc        f128 on a C library without glibc's *f128 functions and
-#                    without libquadmath stops with the #error that says so,
-#                    not at link time
-#   f128-libquadmath without glibc but with GCC's libquadmath (musl, FreeBSD,
-#                    macOS x86_64 with GCC), f128 falls back to it: builds,
-#                    links with -lquadmath and prints sqrt(2)
-#   f128-no-binary128 f128 on a target with neither __float128 nor a 128-bit
-#                    long double (arm64 macOS) stops with its #error
 #   f128-no-quadmath-link with glibc, the f128 links do not pass -lquadmath
 #   gmp-no-quadmath  the GMP links do not pass -lquadmath, which macOS does
 #                    not have (checked on the commands: a Linux linker with
 #                    --as-needed drops it from the binary either way), and the
 #                    GMP binaries do not depend on it
+#
+# The f128 leaf header's own checks, which do not depend on the build system,
+# are in test_f128_header.sh (make test-build-config runs both; CTest runs
+# that one as f128_header, and test_no_quadmath.sh checks a CMake tree's links).
 #
 # Run from the repository root (make test-build-config). The last check needs
 # the GMP binaries, which make test-unit-gmp builds. The simulations of GCC need
@@ -129,105 +123,6 @@ if [[ "${GNU_GCC}" -eq 1 ]]; then
     fi
 else
     skip "fat-lto-warning" "gcc is not GNU GCC"
-fi
-
-# ---------------------------------------------------------------------------
-# f128 without <quadmath.h>: GCC's own include directory, minus quadmath*.h,
-# in place of the real one - what clang on Linux sees. f128 must compile there,
-# and stop with its own #error where the C library or the target lacks it.
-# ---------------------------------------------------------------------------
-if [[ "${GNU_GCC}" -eq 1 ]]; then
-    GCC_INC="$(gcc -print-file-name=include)"
-    NOQM="${WORKDIR}/gcc-include-no-quadmath"
-    mkdir -p "${NOQM}"
-    for f in "${GCC_INC}"/*; do
-        case "$(basename "$f")" in quadmath*) ;; *) ln -s "$f" "${NOQM}/" ;; esac
-    done
-    SYS_INC=()
-    while read -r d; do
-        [ "$d" = "${GCC_INC}" ] || SYS_INC+=(-isystem "$d")
-    done < <(echo | gcc -E -Wp,-v -x c - 2>&1 | sed -n '/<...> search starts here/,/End of search/p' | grep '^ /' | sed 's/^ //')
-    LEAF_INC=(-I src/interface_implementations/leaf_primitives -DLEAF_FLOAT_TYPE=3)
-    F128_EXTRA=()
-    f128_compile() {  # name, prelude lines; compiles the leaf header after them (and F128_EXTRA flags)
-        local name="$1"; shift
-        printf '%s\n' "$@" '#include "leaf_primitive_double.h"' 'int main(void) { return 0; }' \
-            > "${WORKDIR}/${name}.c"
-        gcc -nostdinc -isystem "${NOQM}" "${SYS_INC[@]}" "${LEAF_INC[@]}" ${F128_EXTRA[@]+"${F128_EXTRA[@]}"} \
-            -fsyntax-only "${WORKDIR}/${name}.c" > "${WORKDIR}/${name}.log" 2>&1
-    }
-    # Without quadmath.h only glibc's *f128 (or a binary128 long double) is
-    # left; where neither is there the header must stop with its #error.
-    F128_ROUTE=$(printf '%s\n' '#include "leaf_primitive_double.h"' \
-        '#if defined(LEAF_QUAD_IS_LONG_DOUBLE) || defined(LEAF_QUAD_GLIBC)' 'NO_QUADMATH_NEEDED' '#endif' \
-        | gcc -E -P "${LEAF_INC[@]}" -x c - 2> /dev/null | grep -c NO_QUADMATH_NEEDED || true)
-    if [[ "${F128_ROUTE}" -ge 1 ]]; then
-        if f128_compile f128-ok; then
-            pass "f128-no-quadmath"
-        else
-            fail "f128-no-quadmath" "the f128 header does not compile without quadmath.h"
-            head -5 "${WORKDIR}/f128-ok.log"
-        fi
-    elif ! f128_compile f128-ok && grep -q 'glibc 2.26 or newer is needed' "${WORKDIR}/f128-ok.log"; then
-        pass "f128-no-quadmath"     # libquadmath is this platform's only route
-    else
-        fail "f128-no-quadmath" "expected the #error without glibc *f128 and quadmath.h"
-        head -5 "${WORKDIR}/f128-ok.log"
-    fi
-
-    # Where long double is binary128 (aarch64, riscv64, s390x Linux) f128 is
-    # long double: neither glibc's *f128 functions nor __float128 matter there.
-    LDBL_BINARY128=0
-    [ "$(gcc -dM -E -x c /dev/null | awk '$2 == "__LDBL_MANT_DIG__" { print $3 }')" = 113 ] \
-        && LDBL_BINARY128=1
-
-    # The C library checks need glibc's macros gone, after a libc header
-    # defined them. Without glibc and without quadmath.h: the #error.
-    if [[ "${LDBL_BINARY128}" -eq 1 ]]; then
-        skip "f128-libc" "long double is binary128 here"
-    elif ! f128_compile f128-libc '#include <stdio.h>' '#undef __GLIBC__' \
-       && grep -q 'glibc 2.26 or newer is needed' "${WORKDIR}/f128-libc.log"; then
-        pass "f128-libc"
-    else
-        fail "f128-libc" "expected the glibc #error"
-        head -5 "${WORKDIR}/f128-libc.log"
-    fi
-
-    # Without glibc but with GCC's libquadmath (musl, FreeBSD, macOS on x86_64
-    # with GCC): the header falls back to it. Built against the real include
-    # directory, linked with -lquadmath and run: sqrt(2) to 30 digits.
-    if [[ "${LDBL_BINARY128}" -eq 1 ]]; then
-        skip "f128-libquadmath" "long double is binary128 here"
-    elif [ ! -f "${GCC_INC}/quadmath.h" ]; then
-        skip "f128-libquadmath" "this GCC has no quadmath.h"
-    else
-        printf '%s\n' '#include <stdio.h>' '#undef __GLIBC__' '#include "leaf_primitive_double.h"' \
-            '#ifndef LEAF_QUAD_LIBQUADMATH' '#error "the libquadmath branch was not taken"' '#endif' \
-            'int main(void) { char b[64]; LEAF_QUAD_TO_STR(b, sizeof b, LEAF_SQRT(2 * LEAF_ONE)); puts(b); return 0; }' \
-            > "${WORKDIR}/f128-qm.c"
-        if gcc "${LEAF_INC[@]}" "${WORKDIR}/f128-qm.c" -o "${WORKDIR}/f128-qm" -lquadmath -lm \
-               > "${WORKDIR}/f128-qm.log" 2>&1 \
-           && [ "$("${WORKDIR}/f128-qm")" = 1.41421356237309504880168872421 ]; then
-            pass "f128-libquadmath"
-        else
-            fail "f128-libquadmath" "the libquadmath fallback does not build or print sqrt(2)"
-            head -5 "${WORKDIR}/f128-qm.log"
-        fi
-    fi
-
-    # x86_64 without __float128: long double is 80-bit there, so no binary128 at all.
-    F128_EXTRA=(-U__SIZEOF_FLOAT128__)
-    if [[ "${LDBL_BINARY128}" -eq 1 ]]; then
-        skip "f128-no-binary128" "long double is binary128 here"
-    elif ! f128_compile f128-none \
-       && grep -q 'needs an IEEE binary128 type' "${WORKDIR}/f128-none.log"; then
-        pass "f128-no-binary128"
-    else
-        fail "f128-no-binary128" "expected the binary128 #error"
-        head -5 "${WORKDIR}/f128-none.log"
-    fi
-else
-    for t in f128-no-quadmath f128-libc f128-libquadmath f128-no-binary128; do skip "$t" "gcc is not GNU GCC"; done
 fi
 
 # The Makefile links libquadmath only where the leaf header falls back to it.
