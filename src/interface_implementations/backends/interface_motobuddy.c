@@ -29,6 +29,7 @@ void freePackage(){
     clearInvSqrtCoeffNormal();
     clearInvSqrtCoeffSymb();
     bdd_done();
+    leafCacheRelease();   /* bdd_done freed the terminals onto the leaf's list */
 }
 
 int qBDD_leafcount(qBDD a) {
