@@ -422,8 +422,8 @@ def compare(name, base_path, head_path):
         # Nothing to tell new findings from existing ones: the check passes,
         # and says why, with what this change has.
         lines = [f"### {name}", "",
-                 "The base has no CMakeLists.txt (it predates the CMake build), so "
-                 "nothing was collected on it and nothing is compared.", "",
+                 ("The base has no CMakeLists.txt (it predates the CMake build), so "
+                  "nothing was collected on it and nothing is compared."), "",
                  f"This change: {sum(head.values())} finding(s).", ""]
         if head:
             lines += ["<details><summary>All findings in this change</summary>", "", "```"]
