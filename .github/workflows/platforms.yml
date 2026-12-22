@@ -23,6 +23,7 @@ on:
       - 'cmake/**'
       - 'src/**'
       - 'tests/**'
+      - 'benchmarks/**'          # the circuits the probe runs
       - '.github/workflows/platforms.yml'
       - '.github/scripts/platform-probe.sh'
 

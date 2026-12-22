@@ -146,11 +146,15 @@ set(BACKENDS   ${IFACE}/backends)
 set(LEAF_PRIM  ${IFACE}/leaf_primitives)
 set(LEAVES     ${IFACE}/leaves)
 
-# f128 is IEEE binary128 without libquadmath: __float128 with glibc's *f128
-# functions (x86_64, ppc64le), or long double where that is binary128 (aarch64,
-# riscv64, s390x Linux). Where neither works (arm64 macOS, musl, clang without
-# __float128 support) the leaf header's #error says why; stop here with it
+# f128 is IEEE binary128: __float128 with glibc's *f128 functions (x86_64,
+# ppc64le), or long double where that is binary128 (aarch64, riscv64, s390x
+# Linux) - neither needs libquadmath. Without glibc (musl, FreeBSD, macOS on
+# x86_64 with GCC) the leaf header falls back to GCC's libquadmath, so where
+# the plain link fails the check is retried with it, and the f128 variants
+# then link it (MEDUSA_F128_LIBS). Where nothing works (arm64 macOS, clang
+# without __float128) the leaf header's #error says why; stop here with it
 # rather than when the first f128 object compiles.
+set(MEDUSA_F128_LIBS "")
 if("f128" IN_LIST MEDUSA_FLOAT_TYPES)
   try_compile(MEDUSA_F128_WORKS ${CMAKE_BINARY_DIR}/check_f128
     SOURCES ${CMAKE_SOURCE_DIR}/cmake/check_f128.c
@@ -159,6 +163,21 @@ if("f128" IN_LIST MEDUSA_FLOAT_TYPES)
     LINK_LIBRARIES m
     OUTPUT_VARIABLE _f128_out)
   if(NOT MEDUSA_F128_WORKS)
+    find_library(MEDUSA_QUADMATH_LIBRARY quadmath HINTS ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES})
+    if(MEDUSA_QUADMATH_LIBRARY)
+      try_compile(MEDUSA_F128_WORKS_QUADMATH ${CMAKE_BINARY_DIR}/check_f128_quadmath
+        SOURCES ${CMAKE_SOURCE_DIR}/cmake/check_f128.c
+        COMPILE_DEFINITIONS -DLEAF_FLOAT_TYPE=3
+        CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${LEAF_PRIM}"
+        LINK_LIBRARIES ${MEDUSA_QUADMATH_LIBRARY} m
+        OUTPUT_VARIABLE _f128_qm_out)
+      if(MEDUSA_F128_WORKS_QUADMATH)
+        set(MEDUSA_F128_LIBS ${MEDUSA_QUADMATH_LIBRARY})
+        message(STATUS "f128: __float128 with libquadmath (${MEDUSA_QUADMATH_LIBRARY})")
+      endif()
+    endif()
+  endif()
+  if(NOT MEDUSA_F128_WORKS AND NOT MEDUSA_F128_LIBS)
     string(REGEX MATCH "LEAF_FLOAT_TYPE=3 \\(f128[^\"]*" _f128_why "${_f128_out}")
     if(NOT _f128_why)
       set(_f128_why "the f128 check program (cmake/check_f128.c) does not build:\n${_f128_out}")
@@ -262,6 +281,10 @@ function(medusa_variant name)
     "SHELL:-include ${_leaf_hdr}" "SHELL:-include ${_iface_hdr}"
     $<$<COMPILE_LANGUAGE:CXX>:-fext-numeric-literals>)
   target_link_libraries(${cfg} INTERFACE ${GMP_LIBRARY} Threads::Threads m)
+  if(V_LEAF STREQUAL "f128" AND MEDUSA_F128_LIBS)
+    # libquadmath, only where the leaf header falls back to it (no glibc)
+    target_link_libraries(${cfg} INTERFACE ${MEDUSA_F128_LIBS})
+  endif()
 
   set(_engine ${MEDUSA_ENGINE_SOURCES})
   if(V_CXX)
