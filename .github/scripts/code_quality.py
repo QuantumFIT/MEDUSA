@@ -71,13 +71,20 @@ CPPCHECK_TREE = {"MEDUSA_FLOAT_TYPES": "f128", "MEDUSA_GMP": "ON",
 
 # Where the findings of third-party code land, as paths norm_path returns:
 # MoToBuddy, Sylvan and Lace, and the headers they bundle (nlohmann/json),
-# which FetchContent puts in each tree's _deps/ (and include/), and lib/,
-# where the Makefile's `make init` put them. Neither the compiler warnings nor
-# cppcheck's findings in them are this repository's to fix. Nothing of
-# MEDUSA's own is in build/: the C++ gate wrappers there only #include src/.
-THIRD_PARTY = ("lib/", "build/")
+# which FetchContent puts in each collector tree's _deps/ (and include/), and
+# lib/, where the Makefile's `make init` put them. Neither the compiler
+# warnings nor cppcheck's findings in them are this repository's to fix. The
+# rest of a tree is MEDUSA's own (the generated C++ gate wrappers, cxx_gates/).
+THIRD_PARTY = re.compile(r"^(lib/|build/code-quality/[^/]+/(_deps|include)/)")
 
 CXX_SOURCES = (".cpp", ".cc", ".cxx")
+CXX_DRIVERS = ("g++", "c++", "clang++")
+
+# What a compiler collector writes, instead of findings, on a checkout without
+# a CMake build: a base from before the CMake migration (main, until devel is
+# merged into it; a branch cut before it). compare() then has nothing to compare
+# against, and says so instead of failing.
+NOT_COLLECTED = "# not collected: no CMakeLists.txt in this checkout\n"
 
 # cppcheck reports these when it gave up on a file (or never got past its
 # preprocessing), and still exits 0. The file is then not analysed at all, so
@@ -169,7 +176,20 @@ def configure(name, options, compiler="gcc", flags=""):
     return tree
 
 
+def no_cmake_build(out):
+    """True, having written NOT_COLLECTED to out, if this checkout has no
+    CMake build to collect on."""
+    if os.path.isfile("CMakeLists.txt"):
+        return False
+    with open(out, "w", encoding="utf-8") as f:
+        f.write(NOT_COLLECTED)
+    print(f"No CMakeLists.txt in {os.getcwd()}: not collected -> {out}")
+    return True
+
+
 def collect_warnings(compiler, out):
+    if no_cmake_build(out):
+        return
     findings = []
     tree = configure(f"warnings-{compiler}", WARNING_TREES[compiler], compiler, WARN_FLAGS)
     # -k: report every unit's warnings, not just those built before a failure
@@ -180,7 +200,7 @@ def collect_warnings(compiler, out):
     res = run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     for line in res.stdout.splitlines():
         m = GCC_WARNING.match(line)
-        if m and not norm_path(m["file"]).startswith(THIRD_PARTY):
+        if m and not THIRD_PARTY.match(norm_path(m["file"])):
             findings.append((norm_path(m["file"]), m["loc"], m["flag"] or "-W", norm_msg(m["msg"])))
     if res.returncode != 0:
         # A build that stops early would just report fewer warnings and so
@@ -210,27 +230,35 @@ def compile_commands(tree):
         sys.exit(f"cannot read {path}: {e}")
     units = []
     for entry in entries:
-        src = entry["file"]
+        # Relative paths in an entry are relative to its directory (CMake
+        # writes absolute ones, but the format allows both).
+        at = lambda path, d=entry["directory"]: os.path.normpath(os.path.join(d, path))
+        src = at(entry["file"])
         if f"{os.sep}_deps{os.sep}" in src:
             continue
-        if src.endswith(CXX_SOURCES):
+        args = entry.get("arguments") or shlex.split(entry["command"])
+        driver = os.path.basename(args[0])
+        if src.endswith(CXX_SOURCES) or driver in CXX_DRIVERS or driver.endswith("-g++"):
             lang = "c++"
         elif src.endswith(".c"):
             lang = "c"
         else:
             continue
-        args = entry.get("arguments") or shlex.split(entry["command"])
         flags, includes = [], []
         it = iter(args[1:])
         for a in it:
-            if a in ("-I", "-D", "-isystem"):
-                flags.append(("-I" if a == "-isystem" else a) + next(it))
-            elif a.startswith(("-I", "-D")):
-                flags.append(a)
+            if a in ("-I", "-isystem"):
+                flags.append("-I" + at(next(it)))
+            elif a == "-D":
+                flags.append(a + next(it))
             elif a.startswith("-isystem"):
-                flags.append("-I" + a[len("-isystem"):])
+                flags.append("-I" + at(a[len("-isystem"):]))
+            elif a.startswith("-I"):
+                flags.append("-I" + at(a[2:]))
+            elif a.startswith("-D"):
+                flags.append(a)
             elif a == "-include":
-                includes.append(next(it))
+                includes.append(at(next(it)))
             elif a == "-x":
                 lang = "c++" if next(it) == "c++" else lang
         units.append((src, lang, flags, includes))
@@ -242,9 +270,11 @@ def collect_cppcheck(out):
 
     The units are independent cppcheck runs, so they run in parallel, one per
     CPU; their results are then read in a fixed order (that of
-    compile_commands.json), so
-    the report and the first failure reported do not depend on timing.
+    compile_commands.json), so the report and the first failure reported do
+    not depend on timing.
     """
+    if no_cmake_build(out):
+        return
     with tempfile.TemporaryDirectory() as tmp:
         # cppcheck does not read the system headers (missingIncludeSystem is
         # suppressed), so the f128 leaf header's __has_include(<quadmath.h>)
@@ -284,7 +314,7 @@ def collect_cppcheck(out):
                    f"--include={prelude}",
                    "--template={file}:{line}:{column}:{severity}:{id}:{message}", *flags,
                    # after the build's own -I, as the system headers come
-                   f"-I{stubs}", src]
+                   f"-I{stubs}", norm_path(src)]
             jobs.append((norm_path(src), lang, cmd))
 
         def analyse(job):
@@ -309,7 +339,7 @@ def collect_cppcheck(out):
             if m["id"] in CPPCHECK_ABORTS:
                 sys.exit(f"cppcheck could not analyse {src} ({lang}): {line}")
             path = norm_path(m["file"])
-            if path.startswith(THIRD_PARTY):
+            if THIRD_PARTY.match(path):
                 continue
             findings.append((path, m["loc"], f"{m['sev']}:{m['id']}", norm_msg(m["msg"])))
     write(findings, out)
@@ -334,7 +364,7 @@ def collect_shellcheck(out):
         if m["id"] in SHELLCHECK_ABORTS:
             sys.exit(f"shellcheck could not parse {m['file']}: {line}")
         path = norm_path(m["file"])
-        if path.startswith(THIRD_PARTY):
+        if THIRD_PARTY.match(path):
             continue
         findings.append((path, m["loc"], m["id"], norm_msg(m["msg"])))
     write(findings, out)
@@ -355,9 +385,13 @@ def base_revision(event, pr_base, before):
 
 
 def read(path):
-    """{(file, kind, message): occurrences}"""
+    """{(file, kind, message): occurrences}, or None if the collector found
+    no CMake build to collect on (NOT_COLLECTED)."""
     counts = {}
     with open(path, encoding="utf-8") as f:
+        if f.read(len(NOT_COLLECTED)) == NOT_COLLECTED:
+            return None
+        f.seek(0)
         for line in f:
             if line.strip():
                 *key, n = line.rstrip("\n").split("\t")
@@ -370,8 +404,34 @@ def show(items):
     return ["  ".join(key) + (f"  (x{n})" if n > 1 else "") for key, n in items]
 
 
+def report(text):
+    print(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+
 def compare(name, base_path, head_path):
     base, head = read(base_path), read(head_path)
+    if head is None:
+        report(f"### {name}\n\nThis change has no CMakeLists.txt, so nothing was collected on it.")
+        print(f"::error title={name}: not collected::this change has no CMake build")
+        return 1
+    if base is None:
+        # Nothing to tell new findings from existing ones: the check passes,
+        # and says why, with what this change has.
+        lines = [f"### {name}", "",
+                 "The base has no CMakeLists.txt (it predates the CMake build), so "
+                 "nothing was collected on it and nothing is compared.", "",
+                 f"This change: {sum(head.values())} finding(s).", ""]
+        if head:
+            lines += ["<details><summary>All findings in this change</summary>", "", "```"]
+            lines += show(sorted(head.items()))
+            lines += ["```", "</details>", ""]
+        report("\n".join(lines))
+        print(f"::notice title={name}: not compared::the base has no CMake build")
+        return 0
     # More occurrences than on the base are new, fewer are fixed.
     new = sorted((k, n - base.get(k, 0)) for k, n in head.items() if n > base.get(k, 0))
     fixed = sorted((k, n - head.get(k, 0)) for k, n in base.items() if n > head.get(k, 0))
@@ -392,12 +452,7 @@ def compare(name, base_path, head_path):
         lines += ["<details><summary>All findings in this change</summary>", "", "```"]
         lines += show(sorted(head.items()))
         lines += ["```", "</details>", ""]
-    text = "\n".join(lines)
-    print(text)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as f:
-            f.write(text + "\n")
+    report("\n".join(lines))
     for (file, kind, msg), n in new:
         # GitHub annotation on the file (no line: findings are line-free).
         more = f" ({n} more than on the base)" if base.get((file, kind, msg)) else ""
