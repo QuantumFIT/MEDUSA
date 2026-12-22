@@ -67,14 +67,14 @@ configure() {
 # builds Release only when asked, and into bin/Release.
 build() { cmake --build "${BUILD_DIR}" --config Release -j "${NPROC}" --target "$@" >/dev/null 2>&1; }
 
-rebuild_unit() { build test_unit_api; }
+# Both harnesses, so a mutant that breaks either build is reported as
+# "build failed" rather than as caught by a test.
+rebuild_harnesses() { build test_unit_api test_grover_f128; }
 
 # The harnesses open their inputs relative to the repository root.
 run_unit() { "${BIN}/test_unit_api" >/dev/null 2>&1; }
 
-run_grover_f128() {
-    build test_grover_f128 && "${BIN}/test_grover_f128" >/dev/null 2>&1
-}
+run_grover_f128() { "${BIN}/test_grover_f128" >/dev/null 2>&1; }
 
 record_mutant() {
     local id="$1" killed="$2"
@@ -98,7 +98,7 @@ run_mutant() {
         restore_all
         return
     fi
-    if ! rebuild_unit; then
+    if ! rebuild_harnesses; then
         # Build failure counts as killed (mutant is invalid / caught by compile)
         echo "  KILLED   ${id} (build failed)"
         summary_record "${id}" 0
@@ -220,7 +220,7 @@ run_mutant "toffoli_drop_result_assign" \
 
 restore_all
 # Leave tree clean and binaries consistent with clean sources
-rebuild_unit >/dev/null 2>&1 || true
+rebuild_harnesses >/dev/null 2>&1 || true
 
 echo
 # summary_print: PASS = mutant killed; FAIL = survived
