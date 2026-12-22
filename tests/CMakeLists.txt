@@ -265,9 +265,27 @@ if(TARGET medusa_buddy_doubles_f128)
 else()
   medusa_disabled_test(leaks_symbolic_grover05 memory)
 endif()
+# The leaf value free list (leaf_reim_double.c) is off for these, so valgrind
+# sees every free: on the list a block stays allocated, which would hide a
+# use-after-free or a double free. leaks_leaf_cache keeps it on, so that the
+# list itself is leak-checked (released by freePackage and at exit).
+foreach(t leaks_test_unit_api leaks_test_stress_f128_l1 leaks_test_benchmark_semantics
+          leaks_test_metamorphic leaks_test_sim_errors leaks_symbolic_grover05)
+  if(TEST ${t})
+    set_tests_properties(${t} PROPERTIES ENVIRONMENT MEDUSA_NO_LEAF_CACHE=1)
+  endif()
+endforeach()
+if(TARGET test_unit_api)
+  medusa_workdir(dir leaks_leaf_cache)
+  add_test(NAME leaks_leaf_cache COMMAND ${VG} $<TARGET_FILE:test_unit_api> WORKING_DIRECTORY ${dir})
+  medusa_timeout(_t 3600)
+  set_tests_properties(leaks_leaf_cache PROPERTIES LABELS memory TIMEOUT ${_t})
+else()
+  medusa_disabled_test(leaks_leaf_cache memory)
+endif()
 if(NOT VALGRIND)
   foreach(t leaks_test_unit_api leaks_test_stress_f128_l1 leaks_test_benchmark_semantics
-            leaks_test_metamorphic leaks_test_sim_errors leaks_symbolic_grover05)
+            leaks_test_metamorphic leaks_test_sim_errors leaks_symbolic_grover05 leaks_leaf_cache)
     if(TEST ${t})
       set_tests_properties(${t} PROPERTIES DISABLED TRUE)
     endif()
