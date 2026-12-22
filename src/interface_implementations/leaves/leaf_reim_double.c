@@ -105,7 +105,8 @@ void leafCacheRelease(void) {
 
 #ifdef LEAF_CACHE
 static void pimpl_cache_init(void) {
-    const char *off = getenv("MEDUSA_NO_LEAF_CACHE");
+    /* Only compared with "0": no length or content is relied on. */
+    const char *off = getenv("MEDUSA_NO_LEAF_CACHE");  // Flawfinder: ignore // nosemgrep
     g_pimpl_cache_on = !(off && off[0] && strcmp(off, "0") != 0);
     /* Blocks freed after the last freePackage (or in a run that ends without
      * one) are released at exit too. */

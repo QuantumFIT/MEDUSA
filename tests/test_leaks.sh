@@ -30,11 +30,12 @@ make ./test_benchmark_semantics ./test_metamorphic ./test_sim_errors LEAF_FLOAT_
 rm -f test_stress_f128
 make ./test_stress_f128 STRESS_LEVEL=1 LEAF_FLOAT_TYPE=3 -j"${NPROC}"
 
-# The commas in --errors-for-leak-kinds are part of one argument.
-# shellcheck disable=SC2054
 # Without the leaf value free list, so valgrind sees every free: a block on
 # the list stays allocated, hiding a use-after-free or double free.
 export MEDUSA_NO_LEAF_CACHE=1
+
+# The commas in --errors-for-leak-kinds are part of one argument.
+# shellcheck disable=SC2054
 VG=(valgrind --leak-check=full --show-leak-kinds=all
     --errors-for-leak-kinds=definite,indirect,possible,reachable
     --error-exitcode=42
