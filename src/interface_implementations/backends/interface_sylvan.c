@@ -341,6 +341,7 @@ void freePackage(void)
         lace_stop();
         g_package_live = 0;
     }
+    leafCacheRelease();   /* a no-op unless the leaf keeps a free list */
 }
 
 int qBDD_leafcount(qBDD a)
