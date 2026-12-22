@@ -89,11 +89,15 @@ typedef long double     leaf_scalar_t;
 
 /*  IEEE binary128 (f128)
  *
- * No CPU does binary128 in hardware; the compiler emits soft-float calls
- * either way. What differs is the type's name: where long double already is
+ * On x86_64 and aarch64 binary128 is emulated in software (soft-float calls)
+ * whichever type carries it; POWER9 and s390x have it in hardware. What differs
+ * is the type's name: where long double already is
  * binary128 (aarch64, riscv64 and s390x Linux) it is used directly, otherwise
- * __float128 (x86_64, ppc64le) with glibc's *f128 functions. Neither needs
- * GCC's libquadmath, so clang works too. arm64 macOS has neither type. */
+ * __float128 (x86_64, ppc64le) with glibc's *f128 functions, so neither
+ * needs GCC's libquadmath and clang works too. Without glibc (musl, FreeBSD,
+ * macOS on x86_64 with GCC), __float128 falls back to libquadmath
+ * (LEAF_QUAD_LIBQUADMATH; the build links it). arm64 macOS has neither type.
+ * LEAF_QUAD_TO_STR(buf, size, x) prints a value with 30 significant digits. */
 #elif LEAF_FLOAT_TYPE == LEAF_TYPE_QUAD
 #if LDBL_MANT_DIG == 113
 #define LEAF_QUAD_IS_LONG_DOUBLE 1
@@ -114,18 +118,44 @@ typedef long double     leaf_scalar_t;
 #endif
 #define LEAF_INV_ABS_EPS (LEAF_ONE / LEAF_ABS_EPS)
 #define LEAF_SQRT2INV   0.707106781186547524400844362104849039L
+#define LEAF_QUAD_TO_STR(buf, size, x) snprintf((buf), (size), "%.30Lg", (x))
 
 #elif defined(__SIZEOF_FLOAT128__)
-/* The *f128 functions below come from glibc, which exports them from 2.26 on.
- * Without them (musl, macOS on x86_64, an older glibc) the build would only
- * fail at link time, on an undefined roundf128; say so here instead. */
-#if !defined(__GLIBC__) || __GLIBC__ < 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ < 26)
-#error "LEAF_FLOAT_TYPE=3 (f128) uses glibc's roundf128/sqrtf128/powf128/strfromf128, which this C library does not provide (glibc 2.26 or newer is needed); build another leaf type, e.g. f64 (make buddy_doubles_f64, or -DMEDUSA_FLOAT_TYPES=f64 with CMake)"
+/* __float128 with glibc's *f128 functions (2.26 on), else with GCC's
+ * libquadmath (musl, FreeBSD, macOS on x86_64 with GCC), which the build then
+ * links. With neither, the build would only fail at link time, on an undefined
+ * roundf128; say so here instead. */
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 26))
+#define LEAF_QUAD_GLIBC 1
+#elif defined(__has_include)
+#if __has_include(<quadmath.h>)
+#define LEAF_QUAD_LIBQUADMATH 1
 #endif
-/* glibc declares its *f128 functions only for compilers it trusts with
- * _Float128, which excludes clang; libm and libc export them regardless, and
- * on these targets _Float128 and __float128 share one ABI. */
-#if defined(__GLIBC__) && !__HAVE_FLOAT128
+#endif
+#if !defined(LEAF_QUAD_GLIBC) && !defined(LEAF_QUAD_LIBQUADMATH)
+#error "LEAF_FLOAT_TYPE=3 (f128) needs glibc's roundf128/sqrtf128/powf128/strfromf128 (glibc 2.26 or newer is needed) or GCC's libquadmath (quadmath.h), and this platform has neither; build another leaf type, e.g. f64 (make buddy_doubles_f64, or -DMEDUSA_FLOAT_TYPES=f64 with CMake)"
+#endif
+
+#ifdef LEAF_QUAD_LIBQUADMATH
+#include <quadmath.h>
+typedef __float128      leaf_primitive_t[1];
+typedef __float128      leaf_scalar_t;
+#define LEAF_ROUND      roundq
+#define LEAF_SQRT       sqrtq
+#define LEAF_POW        powq
+#define LEAF_ABS        fabsq
+#define LEAF_QUAD_TO_STR(buf, size, x) quadmath_snprintf((buf), (size), "%.30Qg", (x))
+#else
+/* Declared here, not left to glibc's headers, for two reasons: glibc declares
+ * its *f128 functions only for compilers it trusts with _Float128, which
+ * excludes clang; and only where __STDC_WANT_IEC_60559_TYPES_EXT__ (defined at
+ * the top of this header) came before the first libc header, which a file that
+ * includes <stdlib.h> before this header breaks. libm and libc export them
+ * regardless, and on these targets _Float128 and __float128 share one ABI. In
+ * C, GCC's _Float128 and __float128 are one type, so repeating glibc's own
+ * declarations is harmless; in C++ they are distinct types, so only clang's
+ * case (no glibc declarations at all) is covered there. */
+#if !__HAVE_FLOAT128 || !defined(__cplusplus)
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -140,10 +170,22 @@ extern int strfromf128(char *, size_t, const char *, __float128);
 typedef __float128      leaf_primitive_t[1];
 typedef __float128      leaf_scalar_t;
 #define LEAF_ROUND      roundf128
-#define LEAF_ZERO       0.0q
-#define LEAF_ONE        1.0q
 #define LEAF_SQRT       sqrtf128
 #define LEAF_POW        powf128
+#define LEAF_QUAD_TO_STR(buf, size, x) strfromf128((buf), (size), "%.30g", (x))
+
+/* Clear sign bit; avoids a fabsf128 call on the hot snap path.
+ * {lo, hi} is little-endian binary128: x86_64 and ppc64le, the only glibc
+ * targets that take this branch. */
+static inline leaf_scalar_t leaf_abs_q(leaf_scalar_t x) {
+    union { __float128 f; struct { uint64_t lo, hi; } u; } v = { .f = x };
+    v.u.hi &= ~((uint64_t)1 << 63);
+    return v.f;
+}
+#define LEAF_ABS(x) leaf_abs_q(x)
+#endif
+#define LEAF_ZERO       0.0q
+#define LEAF_ONE        1.0q
 #define LEAF_ISNAN(x)   ((x) != (x))
 #ifndef LEAF_REL_EPS
 #define LEAF_REL_EPS    1e-28q
@@ -153,16 +195,6 @@ typedef __float128      leaf_scalar_t;
 #endif
 #define LEAF_INV_ABS_EPS (LEAF_ONE / LEAF_ABS_EPS)
 #define LEAF_SQRT2INV   0.707106781186547524400844362104849039q
-
-/* Clear sign bit; avoids a fabsf128 call on the hot snap path.
- * {lo, hi} is little-endian binary128: x86_64 and ppc64le, the only targets
- * that take this branch. */
-static inline leaf_scalar_t leaf_abs_q(leaf_scalar_t x) {
-    union { __float128 f; struct { uint64_t lo, hi; } u; } v = { .f = x };
-    v.u.hi &= ~((uint64_t)1 << 63);
-    return v.f;
-}
-#define LEAF_ABS(x) leaf_abs_q(x)
 
 #else
 #error "LEAF_FLOAT_TYPE=3 (f128, the default) needs an IEEE binary128 type: __float128 or a 128-bit long double. This target has neither (e.g. arm64 macOS); build another leaf type, e.g. f64 (make buddy_doubles_f64, or -DMEDUSA_FLOAT_TYPES=f64 with CMake)"
