@@ -24,7 +24,6 @@
 #define NUM_MAX_LEN 25
 /// Constant for no other possible end character for 'parse_num()'
 #define NO_ALT_END -2
-/// Constant for index into classical bit register used for measurement results if the qubit shouldn't be measured
 /// Eps for checking if probability is > 0 & < 1
 #define EPSILON 0.001
 /// Size increment for time arrays resize in sim_info
