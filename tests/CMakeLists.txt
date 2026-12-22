@@ -172,9 +172,30 @@ endforeach()
 medusa_harness(test_unit_htab test_unit_htab.c buddy_doubles_f128)
 medusa_c_test(unit_htab test_unit_htab LABELS pr)
 
+# make test-build-config, the build-system independent part: the f128 leaf
+# header compiled as other platforms would (no quadmath.h, no glibc *f128, no
+# binary128). Skipped (77) where gcc is not GNU GCC.
+medusa_sh_test(f128_header test_f128_header.sh LABELS pr TIMEOUT 120)
+set_tests_properties(f128_header PROPERTIES SKIP_RETURN_CODE 77)
+
+# No link command or binary of this tree uses libquadmath (the Makefile's
+# gmp-no-quadmath and f128-no-quadmath-link). It reads what the build left, so
+# it runs after the build, as ctest does.
+# Skipped where f128 falls back to libquadmath (no glibc *f128: MEDUSA_F128_LIBS).
+if(MEDUSA_F128_LIBS)
+  add_test(NAME no_quadmath COMMAND ${CMAKE_COMMAND} -E echo
+           "skipped: f128 uses libquadmath here (no glibc *f128)")
+  set_tests_properties(no_quadmath PROPERTIES SKIP_REGULAR_EXPRESSION "skipped:")
+else()
+  add_test(NAME no_quadmath COMMAND bash ${TEST_SRC}/test_no_quadmath.sh ${CMAKE_BINARY_DIR})
+endif()
+set_tests_properties(no_quadmath PROPERTIES LABELS pr TIMEOUT 120)
+
 # ------------------------------------------------------------------------------
 # Shell suites (make test-cli / test-mosf / test-circuits / test-benchmarks).
-# make test-build-config is not here: it checks the Makefile itself.
+# Of make test-build-config, the f128 header checks are here (f128_header); the
+# fat-LTO ones check the Makefile itself, and no_quadmath checks this tree's
+# links in place of the Makefile's.
 # ------------------------------------------------------------------------------
 foreach(_gp IN LISTS _gate_paths)
   string(REPLACE "|" ";" _gp "${_gp}")
