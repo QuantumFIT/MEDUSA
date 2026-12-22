@@ -10,13 +10,15 @@ here, without the tools it drives: `run` - the only place it starts a process
 - the comparison: new findings, and more occurrences of an existing one, fail
   (exit 1, one annotation each); fixed, fewer and moved ones do not, and the
   job summary gets the table;
-- the collectors refuse incomplete runs: a failed clean or build, `make -Bn`
-  failing, cppcheck stopping or giving up on a file, shellcheck unable to
-  read or parse a file;
-- cppcheck replays C and C++ compile commands, each unit once, in its own
-  language, the units in parallel but read in a fixed order; third-party code
-  is left out of every check;
-- what is built: both BDD packages (MoToBuddy and Sylvan), every leaf type;
+- the collectors refuse incomplete runs: CMake failing to configure, a
+  failed build, a missing compile_commands.json, cppcheck stopping or giving
+  up on a file, shellcheck unable to read or parse a file;
+- each compiler collection configures a fresh tree with the warning flags;
+- cppcheck replays the C and C++ compile commands of compile_commands.json,
+  each unit once, in its own language, the units in parallel but read in a
+  fixed order; third-party code is left out of every check;
+- what is built: both BDD packages (MoToBuddy and Sylvan), every leaf type,
+  the C++ gate path, with options CMakeLists.txt defines;
 - the base a change is compared against, for each event.
 
 Run from the repository root: python3 -m unittest -v tests/test_code_quality.py
@@ -24,8 +26,10 @@ Run from the repository root: python3 -m unittest -v tests/test_code_quality.py
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import threading
@@ -46,7 +50,8 @@ def done(returncode=0, stdout="", stderr=""):
 
 class FakeRun:
     """Stands in for code_quality.run: answers each command from a list of
-    (prefix, CompletedProcess) pairs, the first matching prefix winning, and
+    (prefix, CompletedProcess) pairs, the first matching prefix winning (the
+    answer may also be a function of the command, returning one), and
     raises CalledProcessError for check=True on a non-zero exit, as
     subprocess.run does."""
 
@@ -58,10 +63,35 @@ class FakeRun:
         self.calls.append(list(cmd))
         for prefix, res in self.answers:
             if cmd[:len(prefix)] == prefix:
+                if callable(res):
+                    res = res(cmd)
                 if check and res.returncode != 0:
                     raise subprocess.CalledProcessError(res.returncode, cmd)
                 return res
         raise AssertionError(f"unexpected command: {cmd}")
+
+
+def configured(commands="", returncode=0):
+    """A fake `cmake -S . -B TREE ...` that writes TREE/compile_commands.json
+    with an entry for each line of commands that compiles (has -c), the
+    source being the word after -c, as CMake writes them."""
+    def answer(cmd):
+        tree = cmd[cmd.index("-B") + 1]
+        os.makedirs(tree, exist_ok=True)
+        entries = []
+        for line in commands.splitlines():
+            args = shlex.split(line)
+            if "-c" in args:
+                entries.append({"directory": os.getcwd(), "command": line,
+                                "file": args[args.index("-c") + 1]})
+        with open(os.path.join(tree, "compile_commands.json"), "w", encoding="utf-8") as f:
+            json.dump(entries, f)
+        return done(returncode, "CMake Error: boom\n" if returncode else "")
+    return answer
+
+
+CONFIGURE = ["cmake", "-S"]
+BUILD = ["cmake", "--build"]
 
 
 class InTempDir(unittest.TestCase):
@@ -216,71 +246,105 @@ class Collectors(InTempDir):
             return fn(*args)
 
     def test_warnings_counted_once_per_location(self):
-        # lines 3 and 9: two occurrences; line 3 again (another build): not a third
-        fake = FakeRun([(["make", "clean-artifacts"], done()), (["make"], GOOD_BUILD)])
+        # lines 3 and 9: two occurrences; line 3 again (another variant): not a third
+        fake = FakeRun([(CONFIGURE, done()), (BUILD, GOOD_BUILD)])
         self.collect(cq.collect_warnings, fake, "clang", "w.txt")
         self.assertEqual(cq.read("w.txt"), {("src/sim.c", "-Wunused-variable", "unused variable 'x'"): 2})
-        self.assertEqual(fake.calls[0], ["make", "clean-artifacts"])
+
+    def test_warnings_configure_a_tree_with_the_flags(self):
+        fake = FakeRun([(CONFIGURE, done()), (BUILD, done())])
+        self.collect(cq.collect_warnings, fake, "clang", "w.txt")
+        configure, build = fake.calls
+        tree = configure[configure.index("-B") + 1]
+        self.assertEqual(tree, os.path.join("build", "code-quality", "warnings-clang"))
+        self.assertEqual(build[:3], ["cmake", "--build", tree])
+        self.assertIn("-k", build)              # every unit, not up to the first error
+        for arg in ("-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++",
+                    f"-DCMAKE_C_FLAGS={cq.WARN_FLAGS}", f"-DCMAKE_CXX_FLAGS={cq.WARN_FLAGS}",
+                    "-DCMAKE_BUILD_TYPE=Release", "-DMEDUSA_LTO=OFF"):
+            self.assertIn(arg, configure)
+        for name, value in cq.WARNING_TREES["clang"].items():
+            self.assertIn(f"-D{name}={value}", configure)
+
+    def test_warnings_start_from_a_fresh_tree(self):
+        # objects left by an earlier collection would not compile (or warn) again
+        stale = os.path.join("build", "code-quality", "warnings-gcc", "stale.o")
+        os.makedirs(os.path.dirname(stale))
+        open(stale, "w", encoding="utf-8").close()
+        fake = FakeRun([(CONFIGURE, done()), (BUILD, done())])
+        self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
+        self.assertFalse(os.path.exists(stale))
 
     def test_warnings_third_party_dropped(self):
         # Sylvan's and Lace's headers are compiled into interface_sylvan.c
-        build = done(0, "lib/sylvan/src/sylvan_mtbdd.h:7:3: warning: unused parameter 'a' [-Wunused-parameter]\n"
+        build = done(0, "build/code-quality/warnings-gcc/_deps/sylvan-src/src/sylvan_mtbdd.h:7:3: warning: "
+                        "unused parameter 'a' [-Wunused-parameter]\n"
+                        "lib/sylvan/src/sylvan_mtbdd.h:7:3: warning: unused parameter 'a' [-Wunused-parameter]\n"
                         "src/interface_implementations/backends/interface_sylvan.c:5:1: warning: "
                         "unused variable 'y' [-Wunused-variable]\n")
-        fake = FakeRun([(["make", "clean-artifacts"], done()), (["make"], build)])
+        fake = FakeRun([(CONFIGURE, done()), (BUILD, build)])
         self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
         self.assertEqual(cq.read("w.txt"), {
             ("src/interface_implementations/backends/interface_sylvan.c", "-Wunused-variable",
              "unused variable 'y'"): 1})
 
-    def test_warnings_build_every_configured_target(self):
-        fake = FakeRun([(["make", "clean-artifacts"], done()), (["make"], done())])
-        self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
-        built = [c[c.index(f"CFLAGS={cq.WARN_CFLAGS}") + 1:] for c in fake.calls[1:]]
-        self.assertEqual(built, cq.BUILDS["gcc"])
-
-    def test_warnings_failed_clean(self):
-        fake = FakeRun([(["make", "clean-artifacts"], done(2)), (["make"], GOOD_BUILD)])
-        with self.assertRaises(subprocess.CalledProcessError):
+    def test_warnings_failed_configure(self):
+        fake = FakeRun([(CONFIGURE, done(1, "CMake Error: f128 needs libquadmath\n")), (BUILD, GOOD_BUILD)])
+        with self.assertRaises(SystemExit) as e:
             self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
+        self.assertIn("could not configure", str(e.exception.code))
+        self.assertEqual(len(fake.calls), 1)
         self.assertFalse(os.path.exists("w.txt"))
 
     def test_warnings_failed_build(self):
-        fake = FakeRun([(["make", "clean-artifacts"], done()),
-                        (["make"], done(2, "src/x.c:1:1: error: expected ';'\nmake: *** [x.o] Error 1\n"))])
+        fake = FakeRun([(CONFIGURE, done()),
+                        (BUILD, done(2, "src/x.c:1:1: error: expected ';'\nmake: *** [x.o] Error 1\n"))])
         with self.assertRaises(SystemExit) as e:
             self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
         self.assertIn("build failed", str(e.exception.code))
         self.assertFalse(os.path.exists("w.txt"))
 
     def test_compile_commands_parsed(self):
-        out = ("gcc -I src -Isrc/inc -D LEAF=3 -DX -include src/h.h -c src/sim.c -o obj/sim.o\n"
-               "g++ -std=c++17 -DUSE_MOSF -c src/sim_mosf.cpp -o obj/sim_mosf.o\n"
-               "g++ -x c++ -std=c++17 -c src/gates.c -o obj/gates.o\n"
-               "clang -x c++ -c src/htab.c -o obj/htab.o\n"
-               "x86_64-linux-gnu-gcc \\\n  -c src/hash.c -o obj/hash.o\n"
-               "gcc -c lib/a.s -o a.o\n"
-               "ar rcs lib.a -c x.c\n"
-               "echo done\n")
-        fake = FakeRun([(["make", "-Bn"], done(0, out))])
-        units = self.collect(cq.compile_commands, fake, ["buddy_doubles_f128", "USE_CXX=1"])
-        self.assertEqual(fake.calls, [["make", "-Bn", "buddy_doubles_f128", "USE_CXX=1"]])
-        self.assertEqual(units, [
-            ("src/sim.c", "c", ["-Isrc", "-Isrc/inc", "-DLEAF=3", "-DX"], ["src/h.h"]),
+        tree = "t"
+        os.makedirs(tree)
+        entries = [
+            {"command": "/usr/bin/cc -I src -Isrc/inc -D LEAF=3 -DX -isystem /opt/i -isystem/opt/j "
+                        "-include src/h.h -o a.o -c src/sim.c", "file": "src/sim.c"},
+            {"command": "/usr/bin/c++ -std=c++17 -DUSE_MOSF -o b.o -c src/sim_mosf.cpp", "file": "src/sim_mosf.cpp"},
+            # gates.c as C++: a generated wrapper, or -x c++
+            {"arguments": ["/usr/bin/c++", "-o", "g.o", "-c", "/w/build/cxx_gates/gates.cpp"],
+             "file": "/w/build/cxx_gates/gates.cpp"},
+            {"command": "clang -x c++ -c src/htab.c", "file": "src/htab.c"},
+            # the dependencies' own units, and non-C sources, are not analysed
+            {"command": "cc -c /w/build/t/_deps/motobuddy-src/src/bdd.c", "file": "/w/build/t/_deps/motobuddy-src/src/bdd.c"},
+            {"command": "cc -c lib/a.s", "file": "lib/a.s"},
+        ]
+        with open(os.path.join(tree, "compile_commands.json"), "w", encoding="utf-8") as f:
+            json.dump([dict(e, directory="/w") for e in entries], f)
+        self.assertEqual(cq.compile_commands(tree), [
+            ("src/sim.c", "c", ["-Isrc", "-Isrc/inc", "-DLEAF=3", "-DX", "-I/opt/i", "-I/opt/j"], ["src/h.h"]),
             ("src/sim_mosf.cpp", "c++", ["-DUSE_MOSF"], []),
-            ("src/gates.c", "c++", [], []),
+            ("/w/build/cxx_gates/gates.cpp", "c++", [], []),
             ("src/htab.c", "c++", [], []),
-            ("src/hash.c", "c", [], []),
         ])
 
-    def test_compile_commands_make_fails(self):
-        fake = FakeRun([(["make", "-Bn"], done(2, "gcc -c src/a.c\n", "No rule to make target"))])
+    def test_compile_commands_missing(self):
+        # a tree CMake did not finish configuring
         with self.assertRaises(SystemExit) as e:
-            self.collect(cq.compile_commands, fake, ["buddy_gmp"])
-        self.assertIn("make -Bn buddy_gmp failed", str(e.exception.code))
+            cq.compile_commands("nowhere")
+        self.assertIn("cannot read", str(e.exception.code))
+
+    def test_cppcheck_failed_configure(self):
+        fake = FakeRun([(CONFIGURE, configured("gcc -c src/a.c -o a.o", returncode=1)),
+                        (["cppcheck"], done(0))])
+        with self.assertRaises(SystemExit) as e:
+            self.collect(cq.collect_cppcheck, fake, "c.txt")
+        self.assertIn("could not configure", str(e.exception.code))
+        self.assertFalse(any(c[0] == "cppcheck" for c in fake.calls))
+        self.assertFalse(os.path.exists("c.txt"))
 
     def test_cppcheck_stopped(self):
-        fake = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\n")),
+        fake = FakeRun([(CONFIGURE, configured("gcc -c src/a.c -o a.o\n")),
                         (["cppcheck"], done(1, "", "src/a.c:1:1:error:syntaxError:..."))])
         with self.assertRaises(SystemExit) as e:
             self.collect(cq.collect_cppcheck, fake, "c.txt")
@@ -288,13 +352,13 @@ class Collectors(InTempDir):
         self.assertFalse(os.path.exists("c.txt"))
 
     def test_cppcheck_no_compile_commands(self):
-        fake = FakeRun([(["make", "-Bn"], done(0, "echo nothing\n"))])
+        fake = FakeRun([(CONFIGURE, configured(""))])
         with self.assertRaises(SystemExit) as e:
             self.collect(cq.collect_cppcheck, fake, "c.txt")
         self.assertIn("no compile commands", str(e.exception.code))
 
     def test_cppcheck_findings(self):
-        fake = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\n")),
+        fake = FakeRun([(CONFIGURE, configured("gcc -c src/a.c -o a.o\n")),
                         (["cppcheck"], done(0, "", "src/a.c:5:1:warning:nullPointer:Possible null\n"
                                                    "src/a.c:9:1:error:arrayIndexOutOfBounds:Array 'a[2]' accessed at index 2\n"))])
         self.collect(cq.collect_cppcheck, fake, "c.txt")
@@ -304,18 +368,19 @@ class Collectors(InTempDir):
                                              "Array 'a[2]' accessed at index 2"): 1})
 
     def test_cppcheck_same_unit_analysed_once(self):
-        # Every variant compiles the same unit alike: cppcheck runs once.
-        fake = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\n")),
+        # Two variants compile the same unit alike: cppcheck runs once.
+        fake = FakeRun([(CONFIGURE, configured("gcc -c src/a.c -o a.o\ngcc -c src/a.c -o b.o\n")),
                         (["cppcheck"], done(0))])
         self.collect(cq.collect_cppcheck, fake, "c.txt")
-        makes = [c for c in fake.calls if c[0] == "make"]
-        self.assertEqual(makes, [["make", "-Bn", *v] for v in cq.CPPCHECK_VARIANTS])
-        self.assertIn(["make", "-Bn", "buddy_doubles_f128", "USE_CXX=1"], makes)
+        configure = [c for c in fake.calls if c[:2] == CONFIGURE]
+        self.assertEqual(len(configure), 1)
+        for name, value in cq.CPPCHECK_TREE.items():
+            self.assertIn(f"-D{name}={value}", configure[0])
         self.assertEqual(len([c for c in fake.calls if c[0] == "cppcheck"]), 1)
 
     def test_cppcheck_languages_and_stubs(self):
         out = "gcc -c src/a.c -o a.o\ng++ -c src/b.cpp -o b.o\n"
-        fake = FakeRun([(["make", "-Bn"], done(0, out)), (["cppcheck"], done(0))])
+        fake = FakeRun([(CONFIGURE, configured(out)), (["cppcheck"], done(0))])
         self.collect(cq.collect_cppcheck, fake, "c.txt")
         runs = {c[-1]: c for c in fake.calls if c[0] == "cppcheck"}
         self.assertIn("--language=c", runs["src/a.c"])
@@ -331,7 +396,7 @@ class Collectors(InTempDir):
     def test_cppcheck_knows_the_compiler_and_glibc(self):
         # what the f128 leaf header tests: __float128, GCC, and a glibc new
         # enough for the *f128 functions (it #errors without one)
-        fake = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\n")), (["cppcheck"], done(0))])
+        fake = FakeRun([(CONFIGURE, configured("gcc -c src/a.c -o a.o\n")), (["cppcheck"], done(0))])
         self.collect(cq.collect_cppcheck, fake, "c.txt")
         cmd = next(c for c in fake.calls if c[0] == "cppcheck")
         defs = dict(a[2:].split("=", 1) for a in cmd if a.startswith("-D") and "=" in a)
@@ -344,7 +409,7 @@ class Collectors(InTempDir):
         # Both cppcheck runs must be in progress at once to pass the barrier;
         # run one after the other, the first waits alone and the barrier breaks.
         barrier = threading.Barrier(2, timeout=5)
-        base = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\ngcc -c src/b.c -o b.o\n")),
+        base = FakeRun([(CONFIGURE, configured("gcc -c src/a.c -o a.o\ngcc -c src/b.c -o b.o\n")),
                         (["cppcheck"], done(0))])
 
         def fake(cmd, check=False, **kw):
@@ -357,7 +422,7 @@ class Collectors(InTempDir):
 
     def test_cppcheck_each_unit_has_its_own_prelude(self):
         out = "gcc -include src/x.h -c src/a.c -o a.o\ngcc -include src/y.h -c src/b.c -o b.o\n"
-        fake = FakeRun([(["make", "-Bn"], done(0, out)), (["cppcheck"], done(0))])
+        fake = FakeRun([(CONFIGURE, configured(out)), (["cppcheck"], done(0))])
         self.collect(cq.collect_cppcheck, fake, "c.txt")
         preludes = {next(a for a in c if a.startswith("--include=")) for c in fake.calls if c[0] == "cppcheck"}
         self.assertEqual(len(preludes), 2)
@@ -365,7 +430,7 @@ class Collectors(InTempDir):
     def test_cppcheck_results_read_in_order(self):
         # src/a.c is slower than src/b.c, and both fail: the report names
         # a.c, the first in the build's order, not the first to finish.
-        base = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\ngcc -c src/b.c -o b.o\n")),
+        base = FakeRun([(CONFIGURE, configured("gcc -c src/a.c -o a.o\ngcc -c src/b.c -o b.o\n")),
                         (["cppcheck"], done(2, "", "boom"))])
 
         def fake(cmd, check=False, **kw):
@@ -382,7 +447,7 @@ class Collectors(InTempDir):
         # analysed, so no findings to compare - the collection fails.
         for aborted in sorted(cq.CPPCHECK_ABORTS):
             with self.subTest(aborted):
-                fake = FakeRun([(["make", "-Bn"], done(0, "gcc -c src/a.c -o a.o\n")),
+                fake = FakeRun([(CONFIGURE, configured("gcc -c src/a.c -o a.o\n")),
                                 (["cppcheck"], done(0, "", f"src/h.h:88:1:error:{aborted}:#error \"no\"\n"))])
                 with self.assertRaises(SystemExit) as e:
                     self.collect(cq.collect_cppcheck, fake, "c.txt")
@@ -397,15 +462,15 @@ class Collectors(InTempDir):
 
     def test_cppcheck_abort_in_third_party_code_still_stops(self):
         # the unit including it was not analysed, whoever's the header is
-        fake = FakeRun([(["make", "-Bn"], done(0, "g++ -c src/b.cpp -o b.o\n")),
-                        (["cppcheck"], done(0, "", "lib/MoToBuddy/build/include/nlohmann/json.hpp:1:1:error:cppcheckLimit:x\n"))])
+        fake = FakeRun([(CONFIGURE, configured("g++ -c src/b.cpp -o b.o\n")),
+                        (["cppcheck"], done(0, "", "build/code-quality/cppcheck/include/nlohmann/json.hpp:1:1:error:cppcheckLimit:x\n"))])
         with self.assertRaises(SystemExit) as e:
             self.collect(cq.collect_cppcheck, fake, "c.txt")
         self.assertIn("could not analyse src/b.cpp", str(e.exception.code))
 
     def test_cppcheck_third_party_dropped(self):
-        fake = FakeRun([(["make", "-Bn"], done(0, "g++ -c src/b.cpp -o b.o\n")),
-                        (["cppcheck"], done(0, "", "lib/MoToBuddy/build/include/nlohmann/json.hpp:1:1:warning:accessMoved:x\n"
+        fake = FakeRun([(CONFIGURE, configured("g++ -c src/b.cpp -o b.o\n")),
+                        (["cppcheck"], done(0, "", "build/code-quality/cppcheck/include/nlohmann/json.hpp:1:1:warning:accessMoved:x\n"
                                                    "src/b.cpp:2:1:warning:nullPointerOutOfMemory:y\n"))])
         self.collect(cq.collect_cppcheck, fake, "c.txt")
         self.assertEqual(cq.read("c.txt"), {("src/b.cpp", "warning:nullPointerOutOfMemory", "y"): 1})
@@ -469,35 +534,40 @@ class Collectors(InTempDir):
 
 
 class WhatIsChecked(unittest.TestCase):
-    """The configured builds: dropping one would quietly leave code unchecked,
-    with every check still passing."""
+    """The configured trees: dropping a variant would quietly leave code
+    unchecked, with every check still passing."""
 
-    @staticmethod
-    def targets(builds):
-        return {a for b in builds for a in b if "=" not in a}
+    TREES = {"warnings-gcc": cq.WARNING_TREES["gcc"], "warnings-clang": cq.WARNING_TREES["clang"],
+             "cppcheck": cq.CPPCHECK_TREE}
 
-    def test_compilers_build_both_bdd_packages(self):
-        for compiler, builds in cq.BUILDS.items():
-            with self.subTest(compiler=compiler):
-                targets = self.targets(builds)
-                self.assertTrue(any(t.startswith("buddy_") for t in targets))
-                self.assertIn("sylvan_doubles", targets)
-                self.assertIn("sylvan_gmp", targets)
+    def test_every_tree_has_both_bdd_packages_and_gmp(self):
+        # MoToBuddy is always built; Sylvan only when asked
+        for name, tree in self.TREES.items():
+            with self.subTest(tree=name):
+                self.assertEqual(tree["MEDUSA_SYLVAN"], "ON")
+                self.assertEqual(tree["MEDUSA_GMP"], "ON")
 
-    def test_gcc_builds_every_sylvan_float_type(self):
-        types = {a for b in cq.BUILDS["gcc"] if "sylvan_doubles" in b
-                 for a in b if a.startswith("LEAF_FLOAT_TYPE=")}
-        self.assertEqual(types, {f"LEAF_FLOAT_TYPE={t}" for t in range(4)})
+    def test_gcc_builds_every_float_type_and_the_cxx_gates(self):
+        self.assertEqual(set(cq.WARNING_TREES["gcc"]["MEDUSA_FLOAT_TYPES"].split(";")),
+                         {"f32", "f64", "f80", "f128"})
+        self.assertEqual(cq.WARNING_TREES["gcc"]["MEDUSA_CXX_GATES"], "ON")
 
     def test_clang_skips_only_f128(self):
-        types = {a for b in cq.BUILDS["clang"] if "sylvan_doubles" in b
-                 for a in b if a.startswith("LEAF_FLOAT_TYPE=")}
-        self.assertEqual(types, {f"LEAF_FLOAT_TYPE={t}" for t in range(3)})
+        self.assertEqual(set(cq.WARNING_TREES["clang"]["MEDUSA_FLOAT_TYPES"].split(";")),
+                         {"f32", "f64", "f80"})
 
-    def test_cppcheck_covers_both_bdd_packages_and_cxx(self):
-        targets = self.targets(cq.CPPCHECK_VARIANTS)
-        self.assertTrue({"buddy_doubles_f128", "buddy_gmp", "sylvan_doubles", "sylvan_gmp"} <= targets)
-        self.assertIn(["buddy_doubles_f128", "USE_CXX=1"], cq.CPPCHECK_VARIANTS)
+    def test_cppcheck_covers_a_float_type_and_the_cxx_gates(self):
+        self.assertEqual(cq.CPPCHECK_TREE["MEDUSA_FLOAT_TYPES"], "f128")
+        self.assertEqual(cq.CPPCHECK_TREE["MEDUSA_CXX_GATES"], "ON")
+
+    def test_options_exist(self):
+        # CMake accepts any -D, so a renamed option would be silently ignored
+        with open(os.path.join(ROOT, "CMakeLists.txt"), encoding="utf-8") as f:
+            cmake = f.read()
+        for name, tree in self.TREES.items():
+            for option in tree:
+                with self.subTest(tree=name, option=option):
+                    self.assertRegex(cmake, r"(option|set)\(\s*" + option + r"\b")
 
 
 class BaseRevision(unittest.TestCase):
@@ -511,41 +581,6 @@ class BaseRevision(unittest.TestCase):
         self.assertEqual(cq.base_revision("workflow_dispatch", "", ""), "devel")
         # a pull_request event without its base is not taken at face value
         self.assertEqual(cq.base_revision("pull_request", "", before), "devel")
-
-
-class Pins(InTempDir):
-    """pins() decides whether the base may reuse the head's lib/; it must see
-    every version the Makefile pins, in the workflow and in the local recipe."""
-
-    SOURCES = (os.path.join(ROOT, ".github", "workflows", "code-quality.yml"),
-               os.path.join(ROOT, "tests", "README.md"))
-
-    def pins(self, source, makefile_dir):
-        text = open(source, encoding="utf-8").read()
-        m = re.search(r"^\s*(pins\(\) \{.*?^\s*\})", text, re.S | re.M)
-        self.assertIsNotNone(m, source)
-        return subprocess.run(["bash", "-c", m[1] + '\npins "$1"', "pins", makefile_dir],
-                              check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines()
-
-    def test_every_pinned_version_is_compared(self):
-        makefile = open(os.path.join(ROOT, "Makefile"), encoding="utf-8").read()
-        for line in ("lace.git", "sylvan.git"):
-            self.assertRegex(makefile, r"clone --branch \S+ .*" + re.escape(line))
-        for source in self.SOURCES:
-            with self.subTest(source=os.path.basename(source)):
-                head = self.pins(source, ROOT)
-                self.assertEqual(len(head), 3)
-                self.assertTrue(all(head), head)
-                # changing any one pin changes what pins() prints
-                for pattern in (r"^(MOTOBUDDY_COMMIT\s*[:?]*=\s*)\S+",
-                                r"(clone --branch )\S+( .*sylvan\.git)",
-                                r"(clone --branch )\S+( .*lace\.git)"):
-                    changed = re.sub(pattern, lambda m: m[1] + "0bump" + (m[2] if m.lastindex > 1 else ""),
-                                     makefile, count=1, flags=re.M)
-                    self.assertNotEqual(changed, makefile, pattern)
-                    with open("Makefile", "w", encoding="utf-8") as f:
-                        f.write(changed)
-                    self.assertNotEqual(self.pins(source, os.getcwd()), head, pattern)
 
 
 if __name__ == "__main__":
