@@ -65,7 +65,16 @@ static inline leaf_primitive_t* leafIm(const LEAF_TYPE* leaf) { return &leaf->pI
  * AddressSanitizer, which a reused block would keep from seeing a
  * use-after-free. Symbolic leaves (sl_val_t, sl_map_t) keep malloc/free.
  */
-#if !defined(SYLVAN_BACKEND) && !defined(__SANITIZE_ADDRESS__) && !defined(MEDUSA_NO_LEAF_CACHE)
+/* GCC defines __SANITIZE_ADDRESS__ under -fsanitize=address; clang (at least
+ * up to 15) only answers __has_feature(address_sanitizer). */
+#if defined(__SANITIZE_ADDRESS__)
+#define LEAF_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define LEAF_ASAN 1
+#endif
+#endif
+#if !defined(SYLVAN_BACKEND) && !defined(LEAF_ASAN) && !defined(MEDUSA_NO_LEAF_CACHE)
 #define LEAF_CACHE 1
 #define LEAF_CACHE_MAX 4096
 typedef union pimpl_slot {
