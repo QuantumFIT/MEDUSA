@@ -103,6 +103,9 @@ jobs:
       # arm64 macOS has no binary128 type (neither __float128 nor a 128-bit
       # long double).
       EXPECT_FAIL: build-f128
+      # ...and only for that reason: the leaf header's #error, as CMake's f128
+      # check reports it (CMake wraps the message, so a short piece of it).
+      EXPECT_FAIL_MATCH: IEEE binary128 type
     steps:
       - uses: actions/checkout@v7
 

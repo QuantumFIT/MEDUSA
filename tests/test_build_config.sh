@@ -156,10 +156,22 @@ if [[ "${GNU_GCC}" -eq 1 ]]; then
         gcc -nostdinc -isystem "${NOQM}" "${SYS_INC[@]}" "${LEAF_INC[@]}" ${F128_EXTRA[@]+"${F128_EXTRA[@]}"} \
             -fsyntax-only "${WORKDIR}/${name}.c" > "${WORKDIR}/${name}.log" 2>&1
     }
-    if f128_compile f128-ok; then
-        pass "f128-no-quadmath"
+    # Without quadmath.h only glibc's *f128 (or a binary128 long double) is
+    # left; where neither is there the header must stop with its #error.
+    F128_ROUTE=$(printf '%s\n' '#include "leaf_primitive_double.h"' \
+        '#if defined(LEAF_QUAD_IS_LONG_DOUBLE) || defined(LEAF_QUAD_GLIBC)' 'NO_QUADMATH_NEEDED' '#endif' \
+        | gcc -E -P "${LEAF_INC[@]}" -x c - 2> /dev/null | grep -c NO_QUADMATH_NEEDED || true)
+    if [[ "${F128_ROUTE}" -ge 1 ]]; then
+        if f128_compile f128-ok; then
+            pass "f128-no-quadmath"
+        else
+            fail "f128-no-quadmath" "the f128 header does not compile without quadmath.h"
+            head -5 "${WORKDIR}/f128-ok.log"
+        fi
+    elif ! f128_compile f128-ok && grep -q 'glibc 2.26 or newer is needed' "${WORKDIR}/f128-ok.log"; then
+        pass "f128-no-quadmath"     # libquadmath is this platform's only route
     else
-        fail "f128-no-quadmath" "the f128 header does not compile without quadmath.h"
+        fail "f128-no-quadmath" "expected the #error without glibc *f128 and quadmath.h"
         head -5 "${WORKDIR}/f128-ok.log"
     fi
 
@@ -219,8 +231,10 @@ else
 fi
 
 # The Makefile links libquadmath only where the leaf header falls back to it.
-if make --no-print-directory -s -p -n -q LEAF_FLOAT_TYPE=3 2> /dev/null \
-   | grep -qE '^F128_USES_LIBQUADMATH := [1-9]'; then
+# make -q exits 1 when the goal is out of date, so the database goes to a file
+# first (under pipefail the pipeline's status would be make's, not grep's).
+make --no-print-directory -s -p -n -q LEAF_FLOAT_TYPE=3 > "${WORKDIR}/make-db" 2> /dev/null || true
+if grep -qE '^F128_USES_LIBQUADMATH := [1-9]' "${WORKDIR}/make-db"; then
     skip "f128-no-quadmath-link" "no glibc *f128 here: f128 uses libquadmath"
 else
     make --no-print-directory -n -B buddy_doubles_f128 2> /dev/null \

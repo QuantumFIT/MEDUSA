@@ -10,7 +10,10 @@
 # Exit status: 0 when every failure is expected, 1 otherwise. EXPECT_FAIL holds
 # the step names (as printed, e.g. "grover-f32") expected to fail on this
 # platform; an expected failure that passes is reported, so the list does not
-# go stale silently. PLATFORM labels the summary.
+# go stale silently. EXPECT_FAIL_MATCH, when set, is an extended regex the log
+# of each expected failure must match: a failure for another reason (say, an
+# unrelated compile error in the f128 build that is expected to stop at its
+# "no binary128" #error) then counts as unexpected. PLATFORM labels the summary.
 #
 # Run from the repository root. Builds with CMake in two trees under
 # build/probe: one for f128 alone, so that a platform without binary128 (where
@@ -22,6 +25,7 @@ set -u
 
 JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)}"
 EXPECT_FAIL=" ${EXPECT_FAIL:-} "
+EXPECT_FAIL_MATCH="${EXPECT_FAIL_MATCH:-}"
 # shellcheck disable=SC2206 # word splitting intended
 CMAKE_ARGS=(-DCMAKE_BUILD_TYPE=Release -DMEDUSA_CXX_GATES=OFF ${CMAKE_EXTRA:-})
 PROBE="build/probe"
@@ -36,7 +40,8 @@ step() {
     if "$@" > "${LOGS}/${name}.log" 2>&1; then r=pass; else r=FAIL; fi
     local dt=$((SECONDS - t0))
     if [ "${r}" = FAIL ]; then
-        if [[ "${EXPECT_FAIL}" == *" ${name} "* ]]; then
+        if [[ "${EXPECT_FAIL}" == *" ${name} "* ]] \
+           && { [ -z "${EXPECT_FAIL_MATCH}" ] || grep -qE "${EXPECT_FAIL_MATCH}" "${LOGS}/${name}.log"; }; then
             r="FAIL (expected)"
         else
             unexpected=1
@@ -106,8 +111,12 @@ build_f128() {
 }
 probe_leaf "${F128}" f128 unit_api_f128 test_unit_api "${F128}/bin/MEDUSA_buddy_doubles_f128" build_f128
 
-# f128 needs no libquadmath any more; make sure nothing links it back.
+# f128 links libquadmath only where it falls back to it (no glibc *f128: the
+# plain f128 check failed and the retry with libquadmath worked); otherwise
+# nothing may link it back.
 if [ -x "${F128}/bin/MEDUSA_buddy_doubles_f128" ]; then
+    QM=0
+    grep -qE '^MEDUSA_F128_WORKS_QUADMATH:INTERNAL=(1|TRUE)$' "${F128}/CMakeCache.txt" 2> /dev/null && QM=1
     # The inspection has to succeed: an empty listing would pass the grep
     # without having looked at the binary.
     step no-libquadmath-f128 bash -c '
@@ -116,7 +125,10 @@ if [ -x "${F128}/bin/MEDUSA_buddy_doubles_f128" ]; then
         else echo "neither readelf nor otool available"; exit 1
         fi
         echo "${deps}"
-        ! grep -q quadmath <<< "${deps}"' _ "${F128}/bin/MEDUSA_buddy_doubles_f128"
+        if [ "$2" = 1 ]; then echo "(libquadmath fallback: expected)"; grep -q quadmath <<< "${deps}"
+        else
+        ! grep -q quadmath <<< "${deps}"
+        fi' _ "${F128}/bin/MEDUSA_buddy_doubles_f128" "${QM}"
 fi
 
 {
