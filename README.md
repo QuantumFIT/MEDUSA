@@ -106,7 +106,7 @@ The default product is MoToBuddy, selectable at compile time by leaf type:
 
 | Target | Backend | Leaf type |
 |---|---|---|
-| `make` / `make buddy_doubles_f128` | **MoToBuddy (preferred)** | Complex floating-point re+im (binary128: `__float128`, or `long double` where that is binary128; no libquadmath needed) |
+| `make` / `make buddy_doubles_f128` | **MoToBuddy (preferred)** | Complex floating-point re+im (binary128: `__float128` with glibc's `*f128` functions, or `long double` where that is binary128, with no libquadmath; GCC's libquadmath where neither exists, e.g. musl; Berkeley SoftFloat on macOS, after `make init-softfloat`) |
 | `make buddy_gmp` | MoToBuddy | Algebraic integers (exact, GMP) |
 | `make buddy_doubles_f32` | MoToBuddy | Complex floating-point re+im (float) |
 | `make buddy_doubles_f64` | MoToBuddy | Complex floating-point re+im (double) |

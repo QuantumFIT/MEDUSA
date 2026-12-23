@@ -488,6 +488,18 @@ buddy_mpfr:
 # ==============================================================================
 
 TEST_DIR          := tests
+
+# The test harnesses keep one name (test_unit_api, test_sim_errors, ...) across
+# configurations, but link objects from a directory per configuration. Switch
+# SOFTFLOAT, LEAF_FLOAT_TYPE, COVERAGE or USE_CXX and back, and the older
+# objects of the first configuration would not make make relink a harness the
+# second one left behind. This file holds the last configuration, rewritten
+# only when it changes; every harness depends on it.
+TEST_CONFIG_STAMP := $(OBJ_ROOT)/test-config
+TEST_CONFIG       := $(OBJ_TAG) $(FLOAT_SUFFIX)
+TEST_CONFIG_SYNC  := $(shell mkdir -p $(OBJ_ROOT) && \
+    { [ "$$(cat $(TEST_CONFIG_STAMP) 2>/dev/null)" = "$(TEST_CONFIG)" ] || \
+      echo "$(TEST_CONFIG)" > $(TEST_CONFIG_STAMP); })
 TEST_HARNESS_H    := $(TEST_DIR)/test_harness.h
 TEST_UNIT_BIN     := $(BIN_DIR)/test_unit_api
 TEST_UNIT_SRC     := $(TEST_DIR)/test_unit_api.c
@@ -606,7 +618,7 @@ test-unit-leaf-types:
 	    $(TEST_UNIT_BIN) || exit 1; \
 	done
 
-$(TEST_UNIT_BIN): $(TEST_UNIT_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
+$(TEST_UNIT_BIN): $(TEST_UNIT_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
                   $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -615,7 +627,7 @@ $(TEST_UNIT_BIN): $(TEST_UNIT_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
 	    -o $@ $(TEST_UNIT_SRC) $(TEST_UNIT_OBJS) \
 	    $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a $(CLIBS_DOUBLES)
 
-$(TEST_SEM_BIN): $(TEST_SEM_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
+$(TEST_SEM_BIN): $(TEST_SEM_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
                  $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -668,14 +680,14 @@ run-sylvan-sem: $(TEST_SEM_SYLVAN_BIN)
 run-sylvan-meta: $(TEST_META_SYLVAN_BIN)
 	$(TEST_META_SYLVAN_BIN)
 
-$(TEST_SEM_SYLVAN_BIN): $(TEST_SEM_SRC) $(TEST_HARNESS_H) $(TEST_SYLVAN_OBJS)
+$(TEST_SEM_SYLVAN_BIN): $(TEST_SEM_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_SYLVAN_OBJS)
 	@test -n "$(SYLVAN_LIB)" && test -n "$(LACE_LIB)" || \
 	    { echo >&2 "error: libsylvan/liblace not found. Run: make init-sylvan"; exit 1; }
 	$(CC) $(INC_DIRS_SYLVAN) -I $(TEST_DIR) $(CFLAGS) $(SYLVAN_DOUBLES_CFLAGS) \
 	    -o $@ $(TEST_SEM_SRC) $(TEST_SYLVAN_OBJS) \
 	    $(SYLVAN_LIB) $(LACE_LIB) $(CLIBS_DOUBLES)
 
-$(TEST_META_SYLVAN_BIN): $(TEST_META_SRC) $(TEST_HARNESS_H) $(TEST_SYLVAN_OBJS)
+$(TEST_META_SYLVAN_BIN): $(TEST_META_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_SYLVAN_OBJS)
 	@test -n "$(SYLVAN_LIB)" && test -n "$(LACE_LIB)" || \
 	    { echo >&2 "error: libsylvan/liblace not found. Run: make init-sylvan"; exit 1; }
 	$(CC) $(INC_DIRS_SYLVAN) -I $(TEST_DIR) $(CFLAGS) $(SYLVAN_DOUBLES_CFLAGS) \
@@ -695,7 +707,7 @@ test-benchmarks:
 	bash $(TEST_DIR)/test_benchmarks.sh
 	$(TEST_SEM_BIN)
 
-$(TEST_META_BIN): $(TEST_META_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
+$(TEST_META_BIN): $(TEST_META_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
                   $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -711,7 +723,7 @@ test-metamorphic:
 
 # sim_file on invalid input returns an error and leaves the package usable,
 # rather than ending the process (the CLI side of the same errors is test-cli).
-$(TEST_SIMERR_BIN): $(TEST_SIMERR_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
+$(TEST_SIMERR_BIN): $(TEST_SIMERR_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
                     $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) -D_GNU_SOURCE \
@@ -744,7 +756,7 @@ test-sim-errors:
 TEST_HTAB_SRC := $(TEST_DIR)/test_unit_htab.c
 TEST_HTAB_BIN := $(BIN_DIR)/test_unit_htab
 
-$(TEST_HTAB_BIN): $(TEST_HTAB_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
+$(TEST_HTAB_BIN): $(TEST_HTAB_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
                   $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -766,7 +778,7 @@ test-unit-htab:
 TEST_SOFTFLOAT_SRC := $(TEST_DIR)/test_unit_softfloat.c
 TEST_SOFTFLOAT_BIN := $(BIN_DIR)/test_unit_softfloat
 
-$(TEST_SOFTFLOAT_BIN): $(TEST_SOFTFLOAT_SRC) $(TEST_HARNESS_H) $(LEAF_OBJ_double) | $(F128_DEPS)
+$(TEST_SOFTFLOAT_BIN): $(TEST_SOFTFLOAT_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(LEAF_OBJ_double) | $(F128_DEPS)
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) $(BUDDY_DOUBLES_CFLAGS) \
 	    -o $@ $(TEST_SOFTFLOAT_SRC) $(LEAF_OBJ_double) $(CLIBS_DOUBLES)
 
@@ -777,7 +789,7 @@ test-unit-softfloat:
 TEST_UNIT_GMP_SRC := $(TEST_DIR)/test_unit_leaf_gmp.c
 TEST_UNIT_GMP_BIN := $(BIN_DIR)/test_unit_leaf_gmp
 
-$(TEST_UNIT_GMP_BIN): $(TEST_UNIT_GMP_SRC) $(TEST_HARNESS_H) $(TEST_STRESS_GMP_OBJS) \
+$(TEST_UNIT_GMP_BIN): $(TEST_UNIT_GMP_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_STRESS_GMP_OBJS) \
                       $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_GMP) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_GMP \
@@ -800,7 +812,7 @@ TEST_GROVER_SRC := $(TEST_DIR)/test_grover_matrix.c
 TEST_GROVER_BIN := $(BIN_DIR)/test_grover_$(FLOAT_SUFFIX)
 TEST_GROVER_GMP_BIN := $(BIN_DIR)/test_grover_gmp
 
-$(TEST_GROVER_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
+$(TEST_GROVER_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
                     $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -809,7 +821,7 @@ $(TEST_GROVER_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
 	    -o $@ $(TEST_GROVER_SRC) $(TEST_UNIT_OBJS) \
 	    $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a $(CLIBS_DOUBLES)
 
-$(TEST_GROVER_GMP_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_STRESS_GMP_OBJS) \
+$(TEST_GROVER_GMP_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_STRESS_GMP_OBJS) \
                         $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_GMP) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_GMP \
@@ -837,14 +849,14 @@ TEST_SYLVAN_GMP_OBJS := $(filter-out $(SYLVAN_GMP_OBJ_DIR)/main.o, $(OBJS_SYLVAN
                         $(INTERFACE_OBJ_sylvan_gmp) \
                         $(LEAF_OBJ_sylvan_mpz) $(LEAF_OBJ_sylvan_algebraic)
 
-$(TEST_GROVER_SYLVAN_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_SYLVAN_OBJS)
+$(TEST_GROVER_SYLVAN_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_SYLVAN_OBJS)
 	@test -n "$(SYLVAN_LIB)" && test -n "$(LACE_LIB)" || \
 	    { echo >&2 "error: libsylvan/liblace not found. Run: make init-sylvan"; exit 1; }
 	$(CC) $(INC_DIRS_SYLVAN) -I $(TEST_DIR) $(CFLAGS) $(SYLVAN_DOUBLES_CFLAGS) \
 	    -o $@ $(TEST_GROVER_SRC) $(TEST_SYLVAN_OBJS) \
 	    $(SYLVAN_LIB) $(LACE_LIB) $(CLIBS_DOUBLES)
 
-$(TEST_GROVER_SYLVAN_GMP_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_SYLVAN_GMP_OBJS)
+$(TEST_GROVER_SYLVAN_GMP_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_SYLVAN_GMP_OBJS)
 	@test -n "$(SYLVAN_LIB)" && test -n "$(LACE_LIB)" || \
 	    { echo >&2 "error: libsylvan/liblace not found. Run: make init-sylvan"; exit 1; }
 	$(CC) $(INC_DIRS_SYLVAN) -I $(TEST_DIR) $(CFLAGS) $(SYLVAN_GMP_CFLAGS) \
@@ -979,7 +991,7 @@ coverage-report:
 	gcovr --root . --filter '$(SRC_DIR)/' --exclude '$(TEST_DIR)/' \
 	      --xml-pretty --output $(COVERAGE_XML) --print-summary
 
-$(TEST_STRESS_DOUBLES_BIN): $(TEST_STRESS_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJS) \
+$(TEST_STRESS_DOUBLES_BIN): $(TEST_STRESS_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
                         $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -989,7 +1001,7 @@ $(TEST_STRESS_DOUBLES_BIN): $(TEST_STRESS_SRC) $(TEST_HARNESS_H) $(TEST_UNIT_OBJ
 	    -o $@ $(TEST_STRESS_SRC) $(TEST_UNIT_OBJS) \
 	    $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a $(CLIBS_DOUBLES)
 
-$(TEST_STRESS_GMP_BIN): $(TEST_STRESS_SRC) $(TEST_HARNESS_H) $(TEST_STRESS_GMP_OBJS) \
+$(TEST_STRESS_GMP_BIN): $(TEST_STRESS_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_STRESS_GMP_OBJS) \
                         $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_GMP) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_GMP -DSTRESS_LEVEL=$(STRESS_LEVEL) \

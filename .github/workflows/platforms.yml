@@ -15,11 +15,13 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * 0'        # weekly, Sunday 03:17 UTC
-  # On PRs that can change what builds where: the build, the sources, the
-  # tests, and this probe itself.
+  # On PRs that can change what builds where: the builds (CMake, and the
+  # Makefile that SoftFloat f128 still uses), the sources, the tests, and this
+  # probe itself.
   pull_request:
     paths:
       - 'CMakeLists.txt'
+      - 'Makefile'                # SoftFloat f128 builds with it
       - 'cmake/**'
       - 'src/**'
       - 'tests/**'
