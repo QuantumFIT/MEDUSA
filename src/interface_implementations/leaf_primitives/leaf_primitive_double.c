@@ -132,7 +132,8 @@ static void leaf_s_to_str(float128_t x, char *buf, size_t bufsize) {
     unsigned e = (unsigned)(x.v[1] >> 48) & 0x7fff;
     int frac = (x.v[1] & 0xffffffffffffULL) != 0 || x.v[0] != 0;
     if (e == 0x7fff) {
-        snprintf(buf, bufsize, "%s", frac ? "nan" : (neg ? "-inf" : "inf"));
+        /* glibc prints the sign of a NaN too: -nan */
+        snprintf(buf, bufsize, "%s%s", neg ? "-" : "", frac ? "nan" : "inf");
         return;
     }
     if (e == 0 && !frac) {
