@@ -111,12 +111,16 @@ build_f128() {
 }
 probe_leaf "${F128}" f128 unit_api_f128 test_unit_api "${F128}/bin/MEDUSA_buddy_doubles_f128" build_f128
 
-# f128 links libquadmath only where it falls back to it (no glibc *f128: the
-# plain f128 check failed and the retry with libquadmath worked); otherwise
-# nothing may link it back.
+# f128 links libquadmath only where the leaf header takes that route (no glibc
+# *f128: MEDUSA_F128_QUADMATH_ROUTE); otherwise nothing may link it back. A
+# static libquadmath.a leaves no dynamic dependency to see, so there the
+# binary is only required to have been inspected.
 if [ -x "${F128}/bin/MEDUSA_buddy_doubles_f128" ]; then
     QM=0
-    grep -qE '^MEDUSA_F128_WORKS_QUADMATH:INTERNAL=(1|TRUE)$' "${F128}/CMakeCache.txt" 2> /dev/null && QM=1
+    if grep -qE '^MEDUSA_F128_QUADMATH_ROUTE:INTERNAL=(1|TRUE)$' "${F128}/CMakeCache.txt" 2> /dev/null; then
+        QM=1
+        grep -qE '^MEDUSA_QUADMATH_LIBRARY:FILEPATH=.*\.a$' "${F128}/CMakeCache.txt" && QM=static
+    fi
     # The inspection has to succeed: an empty listing would pass the grep
     # without having looked at the binary.
     step no-libquadmath-f128 bash -c '
@@ -125,7 +129,8 @@ if [ -x "${F128}/bin/MEDUSA_buddy_doubles_f128" ]; then
         else echo "neither readelf nor otool available"; exit 1
         fi
         echo "${deps}"
-        if [ "$2" = 1 ]; then echo "(libquadmath fallback: expected)"; grep -q quadmath <<< "${deps}"
+        if [ "$2" = static ]; then echo "(static libquadmath fallback: no dynamic dependency to check)"
+        elif [ "$2" = 1 ]; then echo "(libquadmath fallback: expected)"; grep -q quadmath <<< "${deps}"
         else
         ! grep -q quadmath <<< "${deps}"
         fi' _ "${F128}/bin/MEDUSA_buddy_doubles_f128" "${QM}"
