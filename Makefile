@@ -149,6 +149,10 @@ SOFTFLOAT_LIB    := $(SOFTFLOAT_DIR)/build/Linux-x86_64-GCC/softfloat.a
 SOFTFLOAT_OPTS   := -DSOFTFLOAT_ROUND_ODD -DINLINE_LEVEL=5 -DSOFTFLOAT_FAST_DIV32TO16 \
                     -DSOFTFLOAT_FAST_DIV64TO32 -DTHREAD_LOCAL=_Thread_local
 SOFTFLOAT_STAMP  := $(SOFTFLOAT_DIR)/.medusa-thread-local
+# What init-softfloat writes into the stamp, and every f128 SoftFloat build
+# compares it with: a library built from another pin or other options (or an
+# older, empty stamp) gets the hint to run init-softfloat again.
+SOFTFLOAT_BUILT  := $(SOFTFLOAT_COMMIT) $(SOFTFLOAT_OPTS)
 
 # Fat LTO objects carry ordinary code beside the IR, so an LTO=0 link can reuse
 # them. Only where the compiler accepts the flag: Apple clang rejects it, but
@@ -223,7 +227,7 @@ else ifeq ($(LEAF_FLOAT_TYPE), 3)
     # a missing library stops the build with the hint below before any
     # compile fails on a missing softfloat.h.
     F128_LIBS := $(SOFTFLOAT_LIB)
-    F128_DEPS := $(SOFTFLOAT_STAMP)
+    F128_DEPS := $(SOFTFLOAT_STAMP) softfloat-lib-check
     # leaf_f128_soft.h has an #error for this too, but only a compile sees it:
     # with the objects up to date, make would just relink and ignore it. So
     # the f128 float leaves wait for a check that fails; it runs only where
@@ -507,6 +511,7 @@ $(TEST_CONFIG_STAMP): FORCE
 	@mkdir -p $(@D)
 	@[ "$$(cat $@ 2>/dev/null)" = "$(TEST_CONFIG)" ] || echo "$(TEST_CONFIG)" > $@
 
+.PHONY: FORCE
 FORCE:
 
 TEST_HARNESS_H    := $(TEST_DIR)/test_harness.h
@@ -1192,12 +1197,19 @@ init-softfloat:
 	git -C $(SOFTFLOAT_DIR) checkout -q $(SOFTFLOAT_COMMIT)
 	$(MAKE) -C $(dir $(SOFTFLOAT_LIB)) SPECIALIZE_TYPE=8086-SSE SOFTFLOAT_OPTS="$(SOFTFLOAT_OPTS)" \
 	    COMPILE_C='$(CC) -c -Werror-implicit-function-declaration -DSOFTFLOAT_FAST_INT64 $$(SOFTFLOAT_OPTS) $$(C_INCLUDES) -O2 -o $$@'
-	touch $(SOFTFLOAT_STAMP)
+	echo '$(SOFTFLOAT_BUILT)' > $(SOFTFLOAT_STAMP)
 
 # See F128_DEPS: '+' runs it under make -n too.
 .PHONY: softfloat-eps-check
 softfloat-eps-check:
 	+@echo >&2 "error: LEAF_ABS_EPS / LEAF_REL_EPS cannot be overridden in the SoftFloat f128 build (SOFTFLOAT=1): its constants are fixed binary128 bit patterns"; exit 1
+
+# See SOFTFLOAT_BUILT. A missing stamp is the rule below's to report.
+.PHONY: softfloat-lib-check
+softfloat-lib-check:
+	@[ ! -f $(SOFTFLOAT_STAMP) ] || [ "$$(cat $(SOFTFLOAT_STAMP))" = "$(SOFTFLOAT_BUILT)" ] || \
+	    { echo >&2 "error: lib/softfloat was built from another SoftFloat commit or options than" \
+	               "this Makefile pins (SOFTFLOAT_COMMIT, SOFTFLOAT_OPTS). Run: make init-softfloat"; exit 1; }
 
 $(SOFTFLOAT_STAMP):
 	@echo >&2 "error: f128 with SOFTFLOAT=1 needs SoftFloat, built with thread-local state" \
