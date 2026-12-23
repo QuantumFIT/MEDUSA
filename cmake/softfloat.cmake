@@ -9,8 +9,10 @@
 
 # Keep in sync with SOFTFLOAT_COMMIT and SOFTFLOAT_OPTS in the Makefile while
 # both builds exist (test_build_config.sh checks that they agree).
-set(MEDUSA_SOFTFLOAT_REPO   "https://github.com/ucb-bar/berkeley-softfloat-3.git" CACHE STRING "")
-set(MEDUSA_SOFTFLOAT_COMMIT "a0c6494cdc11865811dec815d5c0049fba9d82a8" CACHE STRING "")
+# Not cache entries, so a pin change reaches existing build trees (see
+# MEDUSA_MOTOBUDDY_COMMIT in CMakeLists.txt).
+set(MEDUSA_SOFTFLOAT_REPO   "https://github.com/ucb-bar/berkeley-softfloat-3.git")
+set(MEDUSA_SOFTFLOAT_COMMIT "a0c6494cdc11865811dec815d5c0049fba9d82a8")
 # THREAD_LOCAL: the state (exception flags, rounding mode) is per thread, for
 # Sylvan's workers; leaf_f128_soft.h declares it so.
 set(MEDUSA_SOFTFLOAT_OPTS

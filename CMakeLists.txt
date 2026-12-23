@@ -64,7 +64,13 @@ option(MEDUSA_TESTS      "Build the test harnesses and register CTest tests"   O
 set(MEDUSA_F128_SOFTFLOAT "AUTO" CACHE STRING
     "f128 on Berkeley SoftFloat (fetched and built here): AUTO = only where there is no native binary128, ON, OFF")
 set_property(CACHE MEDUSA_F128_SOFTFLOAT PROPERTY STRINGS AUTO ON OFF)
-if(NOT MEDUSA_F128_SOFTFLOAT MATCHES "^(AUTO|ON|OFF)$")
+# Any of CMake's boolean spellings (on, 1, TRUE, no, ...) for ON and OFF.
+string(TOUPPER "${MEDUSA_F128_SOFTFLOAT}" _sf_mode)
+if(_sf_mode MATCHES "^(ON|YES|Y|TRUE|1)$")
+  set(_sf_mode ON)
+elseif(_sf_mode MATCHES "^(OFF|NO|N|FALSE|0)$")
+  set(_sf_mode OFF)
+elseif(NOT _sf_mode STREQUAL "AUTO")
   message(FATAL_ERROR "MEDUSA_F128_SOFTFLOAT must be AUTO, ON or OFF, not '${MEDUSA_F128_SOFTFLOAT}'")
 endif()
 set(MEDUSA_LEAF_ABS_EPS "" CACHE STRING "Override LEAF_ABS_EPS (empty = per-type default)")
@@ -74,9 +80,13 @@ set(MEDUSA_TEST_TIMEOUT_MAX 0 CACHE STRING
     "Upper bound on every CTest timeout in seconds (0 = none); CI sets it below the job's own limit")
 
 set(MEDUSA_MOTOBUDDY_REPO   "https://github.com/VeriFIT/MoToBuddy.git" CACHE STRING "")
+# The pins are plain variables, not cache entries: a cache entry keeps the
+# value of the first configure, so an existing tree would go on fetching the
+# old commit after a pin change. (For a local checkout, set
+# FETCHCONTENT_SOURCE_DIR_MOTOBUDDY / _SYLVAN / _SOFTFLOAT instead.)
 # Keep in sync with MOTOBUDDY_COMMIT in the Makefile while both builds exist.
-set(MEDUSA_MOTOBUDDY_COMMIT "3f9b6b412493be23b437ae82a596fdd198b161e4" CACHE STRING "")
-set(MEDUSA_SYLVAN_TAG       "v1.8.1" CACHE STRING "")
+set(MEDUSA_MOTOBUDDY_COMMIT "3f9b6b412493be23b437ae82a596fdd198b161e4")
+set(MEDUSA_SYLVAN_TAG       "v1.8.1")
 
 if(MEDUSA_COVERAGE AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   message(FATAL_ERROR "MEDUSA_COVERAGE=ON needs CMAKE_BUILD_TYPE=Debug (line attribution needs -O0)")
@@ -166,7 +176,7 @@ set(MEDUSA_F128_LIBS "")
 set(MEDUSA_F128_USES_SOFTFLOAT OFF CACHE INTERNAL "f128 runs on Berkeley SoftFloat")
 if("f128" IN_LIST MEDUSA_FLOAT_TYPES)
   set(_f128_why "")
-  if(MEDUSA_F128_SOFTFLOAT STREQUAL "ON")
+  if(_sf_mode STREQUAL "ON")
     set(_f128_why "MEDUSA_F128_SOFTFLOAT=ON")
   else()
     # Which route the header takes is asked of the header itself (it compiles
@@ -203,7 +213,15 @@ if("f128" IN_LIST MEDUSA_FLOAT_TYPES)
         endif()
       endif()
     endif()
-    if(_f128_why AND MEDUSA_F128_SOFTFLOAT STREQUAL "OFF")
+    # SoftFloat stands in only where binary128 itself is missing: the
+    # header's #error for no binary128 type or no *f128 functions, or no
+    # libquadmath. Any other failure of the check (bad flags, a broken
+    # sysroot) stops here as before, rather than quietly testing SoftFloat.
+    if(_f128_why AND NOT _f128_why MATCHES "needs an IEEE binary128 type|needs glibc's roundf128|no libquadmath was found")
+      message(FATAL_ERROR "f128 does not build here: ${_f128_why}\n"
+        "Configure with the other leaf types, e.g. -DMEDUSA_FLOAT_TYPES=\"f32;f64;f80\".")
+    endif()
+    if(_f128_why AND _sf_mode STREQUAL "OFF")
       message(FATAL_ERROR "f128 does not build here: ${_f128_why}\n"
         "Configure with MEDUSA_F128_SOFTFLOAT=AUTO (f128 on Berkeley SoftFloat), or with "
         "the other leaf types, e.g. -DMEDUSA_FLOAT_TYPES=\"f32;f64;f80\".")

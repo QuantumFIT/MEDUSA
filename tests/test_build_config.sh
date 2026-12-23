@@ -18,8 +18,9 @@
 #                    one built before its state was thread-local, or one built
 #                    from another pin or other options) builds it first (make
 #                    init-softfloat), one that is usable is left alone, a
-#                    failed fetch stops before anything compiles, and the GMP
-#                    build does not need SoftFloat
+#                    failed fetch stops before anything compiles, a missing
+#                    parent directory or a stale lock does not hang it, a dry
+#                    run does nothing, and the GMP build does not need SoftFloat
 #   softfloat-pins-agree  the Makefile and cmake/softfloat.cmake pin the same
 #                    SoftFloat commit and build it with the same options
 #   softfloat-eps-override  LEAF_ABS_EPS / LEAF_REL_EPS with SoftFloat is an
@@ -197,6 +198,23 @@ for sf in sf-none sf-stale sf-other sf-empty sf-good; do
         bad+=" ${sf}(no fetch: exit ${rc})"
     fi
     [[ -e "${WORKDIR}/${sf}.lock" ]] && bad+=" ${sf}(lock left behind)"
+done
+# A SOFTFLOAT_DIR whose parent does not exist yet, and a lock left by a make
+# that is gone (a PID that is not running): both go on to the fetch instead of
+# waiting forever (bounded here by timeout).
+mkdir -p "${WORKDIR}/sf-stalelock/softfloat.lock"
+echo 999999999 > "${WORKDIR}/sf-stalelock/softfloat.lock/pid"
+TO=()   # macOS has no timeout without coreutils; the check then just runs
+command -v timeout > /dev/null && TO=(timeout 60)
+for d in "${WORKDIR}/sf-nested/a/b/softfloat" "${WORKDIR}/sf-stalelock/softfloat"; do
+    rc=0
+    ${TO[@]+"${TO[@]}"} make --no-print-directory softfloat-lib SOFTFLOAT=1 SOFTFLOAT_DIR="${d}" \
+        SOFTFLOAT_REPO="${NOREPO}" > "${WORKDIR}/sf-lockcase.log" 2>&1 || rc=$?
+    if [[ "${rc}" -eq 0 || "${rc}" -eq 124 ]] \
+       || ! grep -q 'building it (make init-softfloat)' "${WORKDIR}/sf-lockcase.log" \
+       || [[ -e "${d}.lock" ]]; then
+        bad+=" ${d#"${WORKDIR}/"}(exit ${rc})"
+    fi
 done
 # The whole f128 build stops at the failed fetch, before compiling anything.
 rc=0
