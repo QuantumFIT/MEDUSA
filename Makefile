@@ -218,9 +218,18 @@ else ifeq ($(LEAF_FLOAT_TYPE), 3)
   FLOAT_SUFFIX := f128
   ifeq ($(SOFTFLOAT), 1)
     # leaf_f128_soft.h has an #error for this too, but only a compile sees it:
-    # with the objects up to date, make would just relink and ignore it.
+    # with the objects up to date, make would just relink and ignore it. Not
+    # when every goal is a buddy_doubles_f32/f64/f80 alias: f128 is only the
+    # default here, and the alias's own make picks the other type.
     ifneq ($(strip $(LEAF_ABS_EPS)$(LEAF_REL_EPS)),)
-      $(error LEAF_ABS_EPS / LEAF_REL_EPS cannot be overridden in the SoftFloat f128 build (SOFTFLOAT=1): its constants are fixed binary128 bit patterns)
+      ifeq ($(MAKECMDGOALS),)
+        F128_EPS_ERROR := 1
+      else ifneq ($(filter-out buddy_doubles_f32 buddy_doubles_f64 buddy_doubles_f80,$(MAKECMDGOALS)),)
+        F128_EPS_ERROR := 1
+      endif
+      ifeq ($(F128_EPS_ERROR),1)
+        $(error LEAF_ABS_EPS / LEAF_REL_EPS cannot be overridden in the SoftFloat f128 build (SOFTFLOAT=1): its constants are fixed binary128 bit patterns)
+      endif
     endif
     CFLAGS += -DLEAF_F128_SOFTFLOAT -I $(SOFTFLOAT_DIR)/source/include
     # Only the float-leaf binaries link it (CLIBS_DOUBLES): a GMP build on
@@ -493,13 +502,20 @@ TEST_DIR          := tests
 # configurations, but link objects from a directory per configuration. Switch
 # SOFTFLOAT, LEAF_FLOAT_TYPE, COVERAGE or USE_CXX and back, and the older
 # objects of the first configuration would not make make relink a harness the
-# second one left behind. This file holds the last configuration, rewritten
-# only when it changes; every harness depends on it.
+# second one left behind. This file holds the last configuration; every harness
+# depends on it. When it is there and names another configuration, it is
+# rewritten as make reads this file (so it is newer than every harness); when it
+# is not (a fresh tree, or after make clean, also in the same make), the rule
+# below writes it.
 TEST_CONFIG_STAMP := $(OBJ_ROOT)/test-config
 TEST_CONFIG       := $(OBJ_TAG) $(FLOAT_SUFFIX)
-TEST_CONFIG_SYNC  := $(shell mkdir -p $(OBJ_ROOT) && \
-    { [ "$$(cat $(TEST_CONFIG_STAMP) 2>/dev/null)" = "$(TEST_CONFIG)" ] || \
-      echo "$(TEST_CONFIG)" > $(TEST_CONFIG_STAMP); })
+TEST_CONFIG_SYNC  := $(shell [ ! -f $(TEST_CONFIG_STAMP) ] || \
+    [ "$$(cat $(TEST_CONFIG_STAMP))" = "$(TEST_CONFIG)" ] || \
+    echo "$(TEST_CONFIG)" > $(TEST_CONFIG_STAMP))
+
+$(TEST_CONFIG_STAMP):
+	@mkdir -p $(@D)
+	@echo "$(TEST_CONFIG)" > $@
 TEST_HARNESS_H    := $(TEST_DIR)/test_harness.h
 TEST_UNIT_BIN     := $(BIN_DIR)/test_unit_api
 TEST_UNIT_SRC     := $(TEST_DIR)/test_unit_api.c
