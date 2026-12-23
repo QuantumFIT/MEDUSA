@@ -140,7 +140,9 @@ static void leaf_s_to_str(float128_t x, char *buf, size_t bufsize) {
         snprintf(buf, bufsize, "%s", neg ? "-0" : "0");
         return;
     }
-    char d[LEAF_S_DIGITS + 1];
+    /* mpz_get_str needs mpz_sizeinbase(q, 10) + 2, and sizeinbase may
+     * overestimate by one */
+    char d[LEAF_S_DIGITS + 3];
     mpz_t num;
     mpz_init(num);
     long ex = leaf_s_significand(num, x);

@@ -217,20 +217,6 @@ else ifeq ($(LEAF_FLOAT_TYPE), 2)
 else ifeq ($(LEAF_FLOAT_TYPE), 3)
   FLOAT_SUFFIX := f128
   ifeq ($(SOFTFLOAT), 1)
-    # leaf_f128_soft.h has an #error for this too, but only a compile sees it:
-    # with the objects up to date, make would just relink and ignore it. Not
-    # when every goal is a buddy_doubles_f32/f64/f80 alias: f128 is only the
-    # default here, and the alias's own make picks the other type.
-    ifneq ($(strip $(LEAF_ABS_EPS)$(LEAF_REL_EPS)),)
-      ifeq ($(MAKECMDGOALS),)
-        F128_EPS_ERROR := 1
-      else ifneq ($(filter-out buddy_doubles_f32 buddy_doubles_f64 buddy_doubles_f80,$(MAKECMDGOALS)),)
-        F128_EPS_ERROR := 1
-      endif
-      ifeq ($(F128_EPS_ERROR),1)
-        $(error LEAF_ABS_EPS / LEAF_REL_EPS cannot be overridden in the SoftFloat f128 build (SOFTFLOAT=1): its constants are fixed binary128 bit patterns)
-      endif
-    endif
     CFLAGS += -DLEAF_F128_SOFTFLOAT -I $(SOFTFLOAT_DIR)/source/include
     # Only the float-leaf binaries link it (CLIBS_DOUBLES): a GMP build on
     # macOS needs no SoftFloat. F128_DEPS gates their object directories, so
@@ -238,6 +224,14 @@ else ifeq ($(LEAF_FLOAT_TYPE), 3)
     # compile fails on a missing softfloat.h.
     F128_LIBS := $(SOFTFLOAT_LIB)
     F128_DEPS := $(SOFTFLOAT_STAMP)
+    # leaf_f128_soft.h has an #error for this too, but only a compile sees it:
+    # with the objects up to date, make would just relink and ignore it. So
+    # the f128 float leaves wait for a check that fails; it runs only where
+    # they are built, not for clean, init, the GMP builds or the f32/f64/f80
+    # aliases (whose own make picks another type), and also under make -n.
+    ifneq ($(strip $(LEAF_ABS_EPS)$(LEAF_REL_EPS)),)
+      F128_DEPS += softfloat-eps-check
+    endif
   else
     # Without glibc's *f128 functions (musl, FreeBSD, macOS on x86_64 with GCC)
     # the leaf header falls back to GCC's libquadmath; link it only then, and
@@ -502,20 +496,19 @@ TEST_DIR          := tests
 # configurations, but link objects from a directory per configuration. Switch
 # SOFTFLOAT, LEAF_FLOAT_TYPE, COVERAGE or USE_CXX and back, and the older
 # objects of the first configuration would not make make relink a harness the
-# second one left behind. This file holds the last configuration; every harness
-# depends on it. When it is there and names another configuration, it is
-# rewritten as make reads this file (so it is newer than every harness); when it
-# is not (a fresh tree, or after make clean, also in the same make), the rule
-# below writes it.
+# second one left behind. This file holds the last configuration, and every
+# harness depends on it. Its rule runs on every make that needs a harness but
+# rewrites it only when the configuration differs, so the harnesses relink
+# exactly then; make -n, and a make that links no harness, leave it alone.
 TEST_CONFIG_STAMP := $(OBJ_ROOT)/test-config
 TEST_CONFIG       := $(OBJ_TAG) $(FLOAT_SUFFIX)
-TEST_CONFIG_SYNC  := $(shell [ ! -f $(TEST_CONFIG_STAMP) ] || \
-    [ "$$(cat $(TEST_CONFIG_STAMP))" = "$(TEST_CONFIG)" ] || \
-    echo "$(TEST_CONFIG)" > $(TEST_CONFIG_STAMP))
 
-$(TEST_CONFIG_STAMP):
+$(TEST_CONFIG_STAMP): FORCE
 	@mkdir -p $(@D)
-	@echo "$(TEST_CONFIG)" > $@
+	@[ "$$(cat $@ 2>/dev/null)" = "$(TEST_CONFIG)" ] || echo "$(TEST_CONFIG)" > $@
+
+FORCE:
+
 TEST_HARNESS_H    := $(TEST_DIR)/test_harness.h
 TEST_UNIT_BIN     := $(BIN_DIR)/test_unit_api
 TEST_UNIT_SRC     := $(TEST_DIR)/test_unit_api.c
@@ -1191,13 +1184,20 @@ benchmarks:
 
 init: init-motobuddy
 
-# Only for f128 on macOS (SOFTFLOAT=1); see SOFTFLOAT_COMMIT above.
+# Only for f128 on macOS (SOFTFLOAT=1); see SOFTFLOAT_COMMIT above. SoftFloat's own
+# makefile compiles with a hard-coded gcc; COMPILE_C makes it use $(CC).
 init-softfloat:
 	rm -rf $(SOFTFLOAT_DIR)
 	git clone -q $(SOFTFLOAT_REPO) $(SOFTFLOAT_DIR)
 	git -C $(SOFTFLOAT_DIR) checkout -q $(SOFTFLOAT_COMMIT)
-	$(MAKE) -C $(dir $(SOFTFLOAT_LIB)) SPECIALIZE_TYPE=8086-SSE SOFTFLOAT_OPTS="$(SOFTFLOAT_OPTS)"
+	$(MAKE) -C $(dir $(SOFTFLOAT_LIB)) SPECIALIZE_TYPE=8086-SSE SOFTFLOAT_OPTS="$(SOFTFLOAT_OPTS)" \
+	    COMPILE_C='$(CC) -c -Werror-implicit-function-declaration -DSOFTFLOAT_FAST_INT64 $$(SOFTFLOAT_OPTS) $$(C_INCLUDES) -O2 -o $$@'
 	touch $(SOFTFLOAT_STAMP)
+
+# See F128_DEPS: '+' runs it under make -n too.
+.PHONY: softfloat-eps-check
+softfloat-eps-check:
+	+@echo >&2 "error: LEAF_ABS_EPS / LEAF_REL_EPS cannot be overridden in the SoftFloat f128 build (SOFTFLOAT=1): its constants are fixed binary128 bit patterns"; exit 1
 
 $(SOFTFLOAT_STAMP):
 	@echo >&2 "error: f128 with SOFTFLOAT=1 needs SoftFloat, built with thread-local state" \
