@@ -47,7 +47,7 @@ echo "  bin=${BIN}"
 # Equivalence: the same circuit as MOSF and as OpenQASM must agree exactly.
 # ---------------------------------------------------------------------------
 compare_to_qasm() {
-    local name="$1"
+    local name="$1" rel_tol="${2:-}"
     local mosf="${FIX}/${name}.mosf"
     local qasm="${FIX}/${name}.qasm"
     local label="mosf-vs-qasm-${name}"
@@ -108,7 +108,7 @@ compare_to_qasm() {
     fi
 
     if python3 "${ROOT}/tests/dot_amps_equal.py" \
-           "${WORKDIR}/${name}.mosf.dot" "${WORKDIR}/${name}.qasm.dot" "${nq}"; then
+           "${WORKDIR}/${name}.mosf.dot" "${WORKDIR}/${name}.qasm.dot" "${nq}" ${rel_tol}; then
         echo "OK   ${label}"
         summary_record "${label}" 0
     else
@@ -142,6 +142,21 @@ compare_to_qasm hxh    # the same on both levels of a two-qubit register
 # used it and compared against an empty res.dot.
 compare_to_qasm xs     # i_mul      == S
 compare_to_qasm xsdg   # neg_i_mul  == S^3 == Sdg
+
+# phase_mul multiplies by e^(i*phase). Each of its fast paths (0, +-pi/2, +-pi)
+# and its general cos/sin path, against the OpenQASM gate with that phase. X
+# first, as above. -pi/2 is S^3 for the same reason as Sdg.
+#
+# The general path takes the phase as a JSON double and computes cos/sin in
+# double, so on f128 it agrees with T/Tdg (full leaf precision) only to double
+# precision: within a relative 1e-15, not digit for digit.
+compare_to_qasm xp0          # phase 0      == identity
+compare_to_qasm xppihalf     # phase pi/2   == S
+compare_to_qasm xpmpihalf    # phase -pi/2  == S^3
+compare_to_qasm xppi         # phase pi     == Z
+compare_to_qasm xpmpi        # phase -pi    == Z
+compare_to_qasm xpquarter  1e-15  # phase pi/4   == T    (general path)
+compare_to_qasm xpmquarter 1e-15  # phase -pi/4  == Tdg  (general path)
 
 # ---------------------------------------------------------------------------
 # Failure handling: every one of these must be reported, and none may crash.

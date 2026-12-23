@@ -29,3 +29,9 @@ Gate spellings used below:
   H on level L   traverse_to L, makenode(low: plus_mulsqrt2, high: minus_mulsqrt2)
   X on level L   traverse_to L, action swap
   Z on level L   traverse_to L, action neg, action_on R
+  S on level L   traverse_to L, action i_mul, action_on R
+  P(t) on L      traverse_to L, action phase_mul with "phase": t (a number, in
+                 radians), action_on R. 0, +-pi/2 and +-pi take fast paths;
+                 any other phase multiplies by cos/sin computed in double, so
+                 on f128 the `xp*quarter` fixtures match T/Tdg only to double
+                 precision and are compared within a relative 1e-15.

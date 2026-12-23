@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare two MEDUSA res.dot files by basis-state amplitude.
 
-    dot_amps_equal.py A.dot B.dot N
+    dot_amps_equal.py A.dot B.dot N [REL_TOL]
 
 Exits 0 when the two decision diagrams assign the same terminal label to every
 one of the 2^N basis states, 1 otherwise, printing each disagreement.
@@ -14,9 +14,34 @@ differently, and a byte comparison calls that a failure.
 Labels are compared as strings rather than parsed as numbers. Both sides are
 the same binary and the same leaf type, so agreement should be exact; parsing
 would only introduce a tolerance where none is wanted.
+
+REL_TOL is for the one case where it is wanted: two front ends that compute
+the same amplitude at different precisions. MOSF's phase_mul takes its phase
+as a JSON double and multiplies by cos/sin computed in double, while the
+OpenQASM T gate uses the leaf's own precision, so on f128 the two agree only
+to double precision. With REL_TOL the labels are parsed as complex numbers and
+must agree within it, relative to the larger magnitude.
 """
 import re
 import sys
+
+
+def to_complex(label):
+    """A terminal label ("0.7+0.7i", "-0.5i", "1") as a Python complex."""
+    return complex(label.replace(" ", "").replace("i", "j"))
+
+
+def close(x, y, rel_tol):
+    """Equal labels, or (with rel_tol) complex values within rel_tol."""
+    if x == y:
+        return True
+    if rel_tol is None:
+        return False
+    try:
+        a, b = to_complex(x), to_complex(y)
+    except ValueError:
+        return False
+    return abs(a - b) <= rel_tol * max(abs(a), abs(b))
 
 
 def parse(path):
@@ -59,10 +84,11 @@ def amplitudes(path, n):
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         print(__doc__, file=sys.stderr)
         return 2
     a_path, b_path, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+    rel_tol = float(sys.argv[4]) if len(sys.argv) == 5 else None
 
     # An empty or rootless dot means the run that should have produced it
     # failed. Comparing it silently would report a difference at every basis
@@ -79,7 +105,7 @@ def main():
 
     a, b = amplitudes(a_path, n), amplitudes(b_path, n)
 
-    bad = [(i, x, y) for i, (x, y) in enumerate(zip(a, b)) if x != y]
+    bad = [(i, x, y) for i, (x, y) in enumerate(zip(a, b)) if not close(x, y, rel_tol)]
     if not bad:
         return 0
     for i, x, y in bad[:8]:
