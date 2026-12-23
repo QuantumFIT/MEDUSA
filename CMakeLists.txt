@@ -61,6 +61,12 @@ if(NOT MEDUSA_FLOAT_TYPES AND NOT MEDUSA_GMP)
 endif()
 option(MEDUSA_DEBUG_LOG  "Compile in the MEDUSA_DEBUG runtime event log"       OFF)
 option(MEDUSA_TESTS      "Build the test harnesses and register CTest tests"   ON)
+set(MEDUSA_F128_SOFTFLOAT "AUTO" CACHE STRING
+    "f128 on Berkeley SoftFloat (fetched and built here): AUTO = only where there is no native binary128, ON, OFF")
+set_property(CACHE MEDUSA_F128_SOFTFLOAT PROPERTY STRINGS AUTO ON OFF)
+if(NOT MEDUSA_F128_SOFTFLOAT MATCHES "^(AUTO|ON|OFF)$")
+  message(FATAL_ERROR "MEDUSA_F128_SOFTFLOAT must be AUTO, ON or OFF, not '${MEDUSA_F128_SOFTFLOAT}'")
+endif()
 set(MEDUSA_LEAF_ABS_EPS "" CACHE STRING "Override LEAF_ABS_EPS (empty = per-type default)")
 set(MEDUSA_LEAF_REL_EPS "" CACHE STRING "Override LEAF_REL_EPS (empty = per-type default)")
 set(MEDUSA_STRESS_LEVEL 2 CACHE STRING "STRESS_LEVEL for the stress-test harnesses")
@@ -150,44 +156,76 @@ set(LEAVES     ${IFACE}/leaves)
 # ppc64le), or long double where that is binary128 (aarch64, riscv64, s390x
 # Linux) - neither needs libquadmath. Without glibc (musl, FreeBSD, macOS on
 # x86_64 with GCC) the leaf header falls back to GCC's libquadmath, which the
-# f128 variants then link (MEDUSA_F128_LIBS). Where nothing works (arm64 macOS,
-# clang without __float128) the leaf header's #error says why; stop here with
-# it rather than when the first f128 object compiles.
+# f128 variants then link (MEDUSA_F128_LIBS). Where none of that works (arm64
+# macOS, clang without __float128, no libquadmath), f128 runs on Berkeley
+# SoftFloat instead, fetched and built here (cmake/softfloat.cmake) - unless
+# MEDUSA_F128_SOFTFLOAT=OFF, which stops with the reason. =ON takes SoftFloat
+# even where native binary128 works (to test it there).
 set(MEDUSA_F128_LIBS "")
+# In the cache (INTERNAL, set on every configure) for the platform probe.
+set(MEDUSA_F128_USES_SOFTFLOAT OFF CACHE INTERNAL "f128 runs on Berkeley SoftFloat")
 if("f128" IN_LIST MEDUSA_FLOAT_TYPES)
-  # Which route the header takes is asked of the header itself (it compiles
-  # cmake/check_f128_route.c only on the libquadmath route), not inferred from
-  # a failed link: a toolchain whose try_compile builds static libraries does
-  # not link at all, and would pass the plain check without libquadmath.
-  try_compile(MEDUSA_F128_QUADMATH_ROUTE ${CMAKE_BINARY_DIR}/check_f128_route
-    SOURCES ${CMAKE_SOURCE_DIR}/cmake/check_f128_route.c
-    COMPILE_DEFINITIONS -DLEAF_FLOAT_TYPE=3
-    CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${LEAF_PRIM}")
-  set(_f128_link m)
-  if(MEDUSA_F128_QUADMATH_ROUTE)
-    find_library(MEDUSA_QUADMATH_LIBRARY quadmath HINTS ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES})
-    if(NOT MEDUSA_QUADMATH_LIBRARY)
-      message(FATAL_ERROR "f128 does not build here: without glibc's *f128 functions the "
-        "f128 leaf uses GCC's libquadmath, and no libquadmath was found.\n"
-        "Configure with the other leaf types, e.g. -DMEDUSA_FLOAT_TYPES=\"f32;f64;f80\".")
+  set(_f128_why "")
+  if(MEDUSA_F128_SOFTFLOAT STREQUAL "ON")
+    set(_f128_why "MEDUSA_F128_SOFTFLOAT=ON")
+  else()
+    # Which route the header takes is asked of the header itself (it compiles
+    # cmake/check_f128_route.c only on the libquadmath route), not inferred
+    # from a failed link: a toolchain whose try_compile builds static
+    # libraries does not link at all, and would pass the plain check without
+    # libquadmath.
+    try_compile(MEDUSA_F128_QUADMATH_ROUTE ${CMAKE_BINARY_DIR}/check_f128_route
+      SOURCES ${CMAKE_SOURCE_DIR}/cmake/check_f128_route.c
+      COMPILE_DEFINITIONS -DLEAF_FLOAT_TYPE=3
+      CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${LEAF_PRIM}")
+    set(_f128_link m)
+    if(MEDUSA_F128_QUADMATH_ROUTE)
+      find_library(MEDUSA_QUADMATH_LIBRARY quadmath HINTS ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES})
+      if(MEDUSA_QUADMATH_LIBRARY)
+        set(_f128_link ${MEDUSA_QUADMATH_LIBRARY} m)
+      else()
+        set(_f128_why "without glibc's *f128 functions the f128 leaf uses GCC's "
+                      "libquadmath, and no libquadmath was found")
+        string(CONCAT _f128_why ${_f128_why})
+      endif()
     endif()
-    set(MEDUSA_F128_LIBS ${MEDUSA_QUADMATH_LIBRARY})
-    set(_f128_link ${MEDUSA_QUADMATH_LIBRARY} m)
-    message(STATUS "f128: __float128 with libquadmath (${MEDUSA_QUADMATH_LIBRARY})")
-  endif()
-  try_compile(MEDUSA_F128_WORKS ${CMAKE_BINARY_DIR}/check_f128
-    SOURCES ${CMAKE_SOURCE_DIR}/cmake/check_f128.c
-    COMPILE_DEFINITIONS -DLEAF_FLOAT_TYPE=3
-    CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${LEAF_PRIM}"
-    LINK_LIBRARIES ${_f128_link}
-    OUTPUT_VARIABLE _f128_out)
-  if(NOT MEDUSA_F128_WORKS)
-    string(REGEX MATCH "LEAF_FLOAT_TYPE=3 \\(f128[^\"]*" _f128_why "${_f128_out}")
     if(NOT _f128_why)
-      set(_f128_why "the f128 check program (cmake/check_f128.c) does not build:\n${_f128_out}")
+      try_compile(MEDUSA_F128_WORKS ${CMAKE_BINARY_DIR}/check_f128
+        SOURCES ${CMAKE_SOURCE_DIR}/cmake/check_f128.c
+        COMPILE_DEFINITIONS -DLEAF_FLOAT_TYPE=3
+        CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${LEAF_PRIM}"
+        LINK_LIBRARIES ${_f128_link}
+        OUTPUT_VARIABLE _f128_out)
+      if(NOT MEDUSA_F128_WORKS)
+        string(REGEX MATCH "LEAF_FLOAT_TYPE=3 \\(f128[^\"]*" _f128_why "${_f128_out}")
+        if(NOT _f128_why)
+          set(_f128_why "the f128 check program (cmake/check_f128.c) does not build:\n${_f128_out}")
+        endif()
+      endif()
     endif()
-    message(FATAL_ERROR "f128 does not build here: ${_f128_why}\n"
-      "Configure with the other leaf types, e.g. -DMEDUSA_FLOAT_TYPES=\"f32;f64;f80\".")
+    if(_f128_why AND MEDUSA_F128_SOFTFLOAT STREQUAL "OFF")
+      message(FATAL_ERROR "f128 does not build here: ${_f128_why}\n"
+        "Configure with MEDUSA_F128_SOFTFLOAT=AUTO (f128 on Berkeley SoftFloat), or with "
+        "the other leaf types, e.g. -DMEDUSA_FLOAT_TYPES=\"f32;f64;f80\".")
+    endif()
+  endif()
+  if(_f128_why)
+    set(MEDUSA_F128_USES_SOFTFLOAT ON CACHE INTERNAL "f128 runs on Berkeley SoftFloat")
+    # The reason's first sentence: the header's #error goes on to suggest
+    # what to do, which this has just done.
+    string(REGEX REPLACE "\\. .*" "" _f128_short "${_f128_why}")
+    message(STATUS "f128: on Berkeley SoftFloat, fetched and built here (${_f128_short})")
+    # leaf_f128_soft.h has an #error for this too; say it before anything builds.
+    if(NOT "${MEDUSA_LEAF_ABS_EPS}${MEDUSA_LEAF_REL_EPS}" STREQUAL "")
+      message(FATAL_ERROR "MEDUSA_LEAF_ABS_EPS / MEDUSA_LEAF_REL_EPS cannot be overridden "
+        "for f128 on SoftFloat: its constants are fixed binary128 bit patterns. Leave them "
+        "empty, or configure without f128 (-DMEDUSA_FLOAT_TYPES=\"f32;f64;f80\").")
+    endif()
+    include(${CMAKE_SOURCE_DIR}/cmake/softfloat.cmake)
+    set(MEDUSA_F128_LIBS medusa_softfloat)
+  elseif(MEDUSA_F128_QUADMATH_ROUTE)
+    set(MEDUSA_F128_LIBS ${MEDUSA_QUADMATH_LIBRARY})
+    message(STATUS "f128: __float128 with libquadmath (${MEDUSA_QUADMATH_LIBRARY})")
   endif()
 endif()
 
@@ -286,8 +324,12 @@ function(medusa_variant name)
     $<$<COMPILE_LANGUAGE:CXX>:-fext-numeric-literals>)
   target_link_libraries(${cfg} INTERFACE ${GMP_LIBRARY} Threads::Threads m)
   if(V_LEAF STREQUAL "f128" AND MEDUSA_F128_LIBS)
-    # libquadmath, only where the leaf header falls back to it (no glibc)
+    # libquadmath, only where the leaf header falls back to it (no glibc), or
+    # SoftFloat (which also brings its include directory)
     target_link_libraries(${cfg} INTERFACE ${MEDUSA_F128_LIBS})
+  endif()
+  if(V_LEAF STREQUAL "f128" AND MEDUSA_F128_USES_SOFTFLOAT)
+    target_compile_definitions(${cfg} INTERFACE LEAF_F128_SOFTFLOAT)
   endif()
 
   set(_engine ${MEDUSA_ENGINE_SOURCES})

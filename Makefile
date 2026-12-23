@@ -88,8 +88,9 @@ ifeq ($(MEDUSA_DEBUG), 1)
 endif
 
 # f128 on Berkeley SoftFloat (src/.../leaf_f128_soft.h), for targets with no
-# binary128 type. On by default only on macOS, where it needs
-# `make init-softfloat` once; Linux builds neither need nor use it.
+# binary128 type. On by default only on macOS; Linux builds neither need nor
+# use it. The first f128 build that needs it fetches and builds it in
+# lib/softfloat (make init-softfloat), and so does one after the pin changes.
 ifeq ($(shell uname -s),Darwin)
   SOFTFLOAT ?= 1
 else
@@ -145,13 +146,13 @@ SOFTFLOAT_LIB    := $(SOFTFLOAT_DIR)/build/Linux-x86_64-GCC/softfloat.a
 # Its state (exception flags, rounding mode) is thread-local, for Sylvan's
 # worker threads: leaf_f128_soft.h declares it so, and the library must be
 # built to match. The stamp marks a library built that way by init-softfloat;
-# one built before is not, and gets the hint below instead of a link error.
+# one built before is not, and is built again.
 SOFTFLOAT_OPTS   := -DSOFTFLOAT_ROUND_ODD -DINLINE_LEVEL=5 -DSOFTFLOAT_FAST_DIV32TO16 \
                     -DSOFTFLOAT_FAST_DIV64TO32 -DTHREAD_LOCAL=_Thread_local
 SOFTFLOAT_STAMP  := $(SOFTFLOAT_DIR)/.medusa-thread-local
 # What init-softfloat writes into the stamp, and every f128 SoftFloat build
 # compares it with: a library built from another pin or other options (or an
-# older, empty stamp) gets the hint to run init-softfloat again.
+# older, empty stamp) is built again (softfloat-lib).
 SOFTFLOAT_BUILT  := $(SOFTFLOAT_COMMIT) $(SOFTFLOAT_OPTS)
 
 # Fat LTO objects carry ordinary code beside the IR, so an LTO=0 link can reuse
@@ -224,10 +225,10 @@ else ifeq ($(LEAF_FLOAT_TYPE), 3)
     CFLAGS += -DLEAF_F128_SOFTFLOAT -I $(SOFTFLOAT_DIR)/source/include
     # Only the float-leaf binaries link it (CLIBS_DOUBLES): a GMP build on
     # macOS needs no SoftFloat. F128_DEPS gates their object directories, so
-    # a missing library stops the build with the hint below before any
-    # compile fails on a missing softfloat.h.
+    # softfloat-lib builds the library, where it is missing or stale, before
+    # anything compiles against softfloat.h.
     F128_LIBS := $(SOFTFLOAT_LIB)
-    F128_DEPS := $(SOFTFLOAT_STAMP) softfloat-lib-check
+    F128_DEPS := softfloat-lib
     # leaf_f128_soft.h has an #error for this too, but only a compile sees it:
     # with the objects up to date, make would just relink and ignore it. So
     # the f128 float leaves wait for a check that fails; it runs only where
@@ -368,7 +369,7 @@ help:
 	@echo "  make LTO=0 ...        release without link-time optimisation"
 	@echo "  make init             clone/pin MoToBuddy @ $(MOTOBUDDY_COMMIT) and build"
 	@echo "  make init-sylvan      clone and build lib/sylvan (optional; Lace via CMake)"
-	@echo "  make init-softfloat   clone and build lib/softfloat (macOS only: f128 there)"
+	@echo "  make init-softfloat   clone and build lib/softfloat (SOFTFLOAT=1 builds do it themselves)"
 	@echo "  make sylvan_gmp       algebraic GMP leaves on Sylvan (C path, no MOSF)"
 	@echo "  make sylvan_doubles   float leaves on Sylvan (LEAF_FLOAT_TYPE, default f128)"
 	@echo "  make test             MoToBuddy unit + circuits + benchmarks + metamorphic"
@@ -1189,8 +1190,9 @@ benchmarks:
 
 init: init-motobuddy
 
-# Only for f128 on macOS (SOFTFLOAT=1); see SOFTFLOAT_COMMIT above. SoftFloat's own
-# makefile compiles with a hard-coded gcc; COMPILE_C makes it use $(CC).
+# Only for f128 on macOS (SOFTFLOAT=1); see SOFTFLOAT_COMMIT above. The build
+# runs it by itself where needed (softfloat-lib). SoftFloat's own makefile
+# compiles with a hard-coded gcc; COMPILE_C makes it use $(CC).
 init-softfloat:
 	rm -rf $(SOFTFLOAT_DIR)
 	git clone -q $(SOFTFLOAT_REPO) $(SOFTFLOAT_DIR)
@@ -1204,16 +1206,30 @@ init-softfloat:
 softfloat-eps-check:
 	+@echo >&2 "error: LEAF_ABS_EPS / LEAF_REL_EPS cannot be overridden in the SoftFloat f128 build (SOFTFLOAT=1): its constants are fixed binary128 bit patterns"; exit 1
 
-# See SOFTFLOAT_BUILT. A missing stamp is the rule below's to report.
-.PHONY: softfloat-lib-check
-softfloat-lib-check:
-	@[ ! -f $(SOFTFLOAT_STAMP) ] || [ "$$(cat $(SOFTFLOAT_STAMP))" = "$(SOFTFLOAT_BUILT)" ] || \
-	    { echo >&2 "error: lib/softfloat was built from another SoftFloat commit or options than" \
-	               "this Makefile pins (SOFTFLOAT_COMMIT, SOFTFLOAT_OPTS). Run: make init-softfloat"; exit 1; }
-
-$(SOFTFLOAT_STAMP):
-	@echo >&2 "error: f128 with SOFTFLOAT=1 needs SoftFloat, built with thread-local state" \
-	          "(a lib/softfloat from before that is not). Run: make init-softfloat"; exit 1
+# Builds SoftFloat (init-softfloat) where it is missing, or was built from
+# another pin or other options (SOFTFLOAT_BUILT); otherwise does nothing. The
+# lock is for parallel sub-makes (make -j test) that would otherwise both
+# fetch it into the same directory: the second waits, then finds it built.
+# Under make -n it is only printed, not run: a line that names $(MAKE) would
+# run even then, and the dry run would fetch SoftFloat.
+.PHONY: softfloat-lib
+softfloat-lib:
+	@softfloat_ok() { [ -f $(SOFTFLOAT_LIB) ] && \
+	      [ "$$(cat $(SOFTFLOAT_STAMP) 2>/dev/null)" = "$(SOFTFLOAT_BUILT)" ]; }; \
+	if ! softfloat_ok; then \
+	    mkdir -p $(LIB_DIR); \
+	    until mkdir $(SOFTFLOAT_DIR).lock 2>/dev/null; do \
+	        [ -n "$$waited" ] || echo "waiting for $(SOFTFLOAT_DIR).lock: another make is" \
+	            "building SoftFloat (if none is, remove that directory)"; \
+	        waited=1; sleep 1; \
+	    done; \
+	    trap 'rmdir $(SOFTFLOAT_DIR).lock' EXIT; trap 'exit 1' INT TERM; \
+	    if ! softfloat_ok; then \
+	        echo "SoftFloat $(SOFTFLOAT_COMMIT) is not built in $(SOFTFLOAT_DIR) (or from other" \
+	             "options): building it (make init-softfloat)"; \
+	        $(if $(findstring n,$(firstword -$(MAKEFLAGS))),true,$(MAKE) --no-print-directory init-softfloat) || exit 1; \
+	    fi; \
+	fi
 
 init-motobuddy: make-motobuddy
 	mkdir -p $(LIB_DIR) && rm -rf $(LIB_DIR)/MoToBuddy && mv MoToBuddy $(LIB_DIR)
