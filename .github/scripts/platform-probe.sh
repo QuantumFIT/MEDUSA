@@ -143,7 +143,10 @@ fi
 # circuits, and - on Linux, where native binary128 builds next to it - the same
 # results as native f128, digit for digit.
 if [ "${SOFTFLOAT_PROBE:-}" = 1 ] || [ "$(uname -s)" = Darwin ]; then
-    MK=(make -j"${JOBS}" SOFTFLOAT=1)
+    # The Makefile sets CC := gcc and CXX := g++, which the environment does
+    # not override; on the command line the compilers named for this job win.
+    MAKE_CC=(CC="${CC:-gcc}" CXX="${CXX:-g++}")
+    MK=(make -j"${JOBS}" "${MAKE_CC[@]}" SOFTFLOAT=1)
     if step build-sf128 "${MK[@]}" buddy_doubles LEAF_FLOAT_TYPE=3; then
         step softfloat-unit "${MK[@]}" test-unit-softfloat
         # test_unit_api has one name for every leaf type; never reuse another's.
@@ -163,7 +166,7 @@ if [ "${SOFTFLOAT_PROBE:-}" = 1 ] || [ "$(uname -s)" = Darwin ]; then
             skip build-f128-native; skip softfloat-vs-native
         elif [ "$(uname -s)" = Linux ]; then
             cp ./MEDUSA_buddy_doubles_f128 ./MEDUSA_softfloat_f128
-            if step build-f128-native make -j"${JOBS}" SOFTFLOAT=0 buddy_doubles LEAF_FLOAT_TYPE=3; then
+            if step build-f128-native make -j"${JOBS}" "${MAKE_CC[@]}" SOFTFLOAT=0 buddy_doubles LEAF_FLOAT_TYPE=3; then
                 step softfloat-vs-native bash tests/test_softfloat_vs_native.sh \
                     ./MEDUSA_softfloat_f128 ./MEDUSA_buddy_doubles_f128
             else
