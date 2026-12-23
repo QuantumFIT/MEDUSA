@@ -185,8 +185,13 @@ endif
 # and also compiles sim_mosf.cpp (MOSF simulation support).
 # All other files are always compiled with gcc.
 ifeq ($(USE_CXX), 1)
+  # GCC needs -fext-numeric-literals for the q suffix of the __float128
+  # literals (1.0q) in strict C++17; clang rejects the flag, so only a
+  # compiler that accepts it gets it.
+  CXX_LITERAL_FLAGS := $(shell $(CXX) -x c++ -std=c++17 -fext-numeric-literals -fsyntax-only - \
+                          < /dev/null > /dev/null 2>&1 && echo -fext-numeric-literals)
   GATES_CC      := $(CXX)
-  GATES_FLAGS   := -x c++ -std=c++17 -fext-numeric-literals -g
+  GATES_FLAGS   := -x c++ -std=c++17 $(CXX_LITERAL_FLAGS) -g
   LINKER        := $(CXX)
   USE_MOSF_FLAG := -DUSE_MOSF
 else
@@ -1101,7 +1106,7 @@ $(DOUBLES_OBJ_DIR)/main.o: $(SRC_DIR)/main.c | $(DOUBLES_OBJ_DIR)
 
 ifeq ($(USE_CXX), 1)
 $(DOUBLES_OBJ_DIR)/sim_mosf.o: $(SRC_DIR)/sim_mosf.cpp | $(DOUBLES_OBJ_DIR)
-	$(CXX) $(INC_DIRS_BUDDY_DOUBLES) $(CFLAGS) -std=c++17 -fext-numeric-literals \
+	$(CXX) $(INC_DIRS_BUDDY_DOUBLES) $(CFLAGS) -std=c++17 $(CXX_LITERAL_FLAGS) \
 	    $(BUDDY_DOUBLES_CFLAGS) -MMD -MP -c $< -o $@
 endif
 

@@ -144,6 +144,21 @@ if [ "${SOFTFLOAT_PROBE:-}" = 1 ]; then
     fi
 fi
 
+# The C++ gate variants (MEDUSA_CXX_GATES, on by default), which the trees
+# above leave out: f64 and f128 (on SoftFloat where f128 has no binary128),
+# built and run through the cxx tests. The C++ compiler is what differs here
+# (Apple clang rejected GCC's -fext-numeric-literals).
+CXXT="${PROBE}/cxx"
+build_cxx() {
+    configure "${CXXT}" -DMEDUSA_FLOAT_TYPES="f64;f128" -DMEDUSA_GMP=OFF -DMEDUSA_CXX_GATES=ON \
+        && cmake --build "${CXXT}" -j "${JOBS}"
+}
+if step build-cxx build_cxx; then
+    step cxx ctest --test-dir "${CXXT}" -L cxx --output-on-failure
+else
+    skip cxx
+fi
+
 # f128 links libquadmath only where the leaf header takes that route (no glibc
 # *f128: MEDUSA_F128_QUADMATH_ROUTE); otherwise nothing may link it back. A
 # static libquadmath.a leaves no dynamic dependency to see, so there the
@@ -253,6 +268,8 @@ fi
     done
     for i in "${!names[@]}"; do
         [ "${names[$i]}" = no-libquadmath-f128 ] && { echo; echo "f128 binary free of libquadmath: ${results[$i]}"; }
+        [ "${names[$i]}" = build-cxx ] && { echo; echo "C++ gate variants (f64, f128) build: ${results[$i]}"; }
+        [ "${names[$i]}" = cxx ] && echo "C++ gate variants, ctest -L cxx: ${results[$i]}"
         [ "${names[$i]}" = softfloat-unit ] && { echo; echo "SoftFloat helpers and printing (test-unit-softfloat): ${results[$i]}"; }
         [ "${names[$i]}" = softfloat-vs-native ] && { echo; echo "SoftFloat f128 = native f128, digit for digit (Makefile): ${results[$i]}"; }
         [ "${names[$i]}" = cmake-softfloat-unit ] && { echo; echo "SoftFloat helpers and printing (CMake unit_softfloat): ${results[$i]}"; }
