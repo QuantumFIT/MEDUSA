@@ -99,6 +99,8 @@ static const struct { uint64_t lo, hi; const char *s; } fmt_cases[] = {
     { 0x0000000000000000ULL, 0x7fff000000000000ULL, "inf" },
     { 0x0000000000000000ULL, 0xffff000000000000ULL, "-inf" },
     { 0x0000000000000000ULL, 0x7fff800000000000ULL, "nan" },
+    { 0x0000000000000000ULL, 0xffff800000000000ULL, "-nan" },   /* glibc keeps a NaN's sign */
+    { 0x0000000000000001ULL, 0xffff000000000000ULL, "-nan" },   /* signaling, payload in lo */
 };
 
 static void test_format_fixed(void) {
