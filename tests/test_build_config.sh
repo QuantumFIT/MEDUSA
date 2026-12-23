@@ -14,8 +14,9 @@
 #   f128-no-quadmath-link with glibc, the f128 links do not pass -lquadmath
 #   softfloat-off    SOFTFLOAT=0: the f128 commands carry neither
 #                    -DLEAF_F128_SOFTFLOAT nor softfloat.a
-#   softfloat-missing-lib  SOFTFLOAT=1 without a usable lib/softfloat (none, or
-#                    one built before its state was thread-local): the float
+#   softfloat-missing-lib  SOFTFLOAT=1 without a usable lib/softfloat (none,
+#                    one built before its state was thread-local, or one built
+#                    from another pin or other options): the float
 #                    build stops with the init-softfloat hint before compiling
 #                    anything, and the GMP build does not need SoftFloat
 #   softfloat-eps-override  LEAF_ABS_EPS / LEAF_REL_EPS with SoftFloat is an
@@ -165,12 +166,18 @@ else
     fail "softfloat-off" "${ncc} compile commands; SoftFloat flags or library present: $(grep -c -- 'LEAF_F128_SOFTFLOAT\|softfloat\.a' "${WORKDIR}/sf-off.cmds" || true)"
 fi
 
-# No SoftFloat at all, and one built before it had thread-local state (a
-# library but no stamp): both must stop at the hint, before any object exists.
+# No SoftFloat at all, one built before it had thread-local state (a library
+# but no stamp), and one built from another pin or other options (a stamp with
+# other contents, or an older empty one): all must stop at the hint, before any
+# object exists.
 bad=""
-mkdir -p "${WORKDIR}/sf-stale/build/Linux-x86_64-GCC"
-: > "${WORKDIR}/sf-stale/build/Linux-x86_64-GCC/softfloat.a"
-for sf in sf-none sf-stale; do
+for sf in sf-stale sf-other sf-empty; do
+    mkdir -p "${WORKDIR}/${sf}/build/Linux-x86_64-GCC"
+    : > "${WORKDIR}/${sf}/build/Linux-x86_64-GCC/softfloat.a"
+done
+echo "0000000 -DSOFTFLOAT_ROUND_ODD" > "${WORKDIR}/sf-other/.medusa-thread-local"
+: > "${WORKDIR}/sf-empty/.medusa-thread-local"
+for sf in sf-none sf-stale sf-other sf-empty; do
     rc=0
     make --no-print-directory buddy_doubles LEAF_FLOAT_TYPE=3 SOFTFLOAT=1 \
         SOFTFLOAT_DIR="${WORKDIR}/${sf}" OBJ_ROOT="${WORKDIR}/obj-${sf}" \
@@ -223,9 +230,11 @@ for alias in buddy_doubles_f32 buddy_doubles_f64 buddy_doubles_f80 buddy_gmp cle
     make --no-print-directory -n "${alias}" SOFTFLOAT=1 LEAF_ABS_EPS=1e-6 \
         > "${WORKDIR}/sf-eps-alias.log" 2>&1 || bad+=" make ${alias} (refused)"
 done
-if make --no-print-directory -n buddy_doubles_f128 SOFTFLOAT=1 LEAF_ABS_EPS=1e-6 \
-        > "${WORKDIR}/sf-eps-alias.log" 2>&1; then
-    bad+=" make buddy_doubles_f128 (accepted)"
+rc=0
+make --no-print-directory -n buddy_doubles_f128 SOFTFLOAT=1 LEAF_ABS_EPS=1e-6 \
+    > "${WORKDIR}/sf-eps-alias.log" 2>&1 || rc=$?
+if [[ "${rc}" -eq 0 ]] || ! grep -q 'cannot be overridden in the SoftFloat' "${WORKDIR}/sf-eps-alias.log"; then
+    bad+=" make buddy_doubles_f128 (exit ${rc}, no refusal)"
 fi
 if [[ -z "${bad}" ]]; then
     pass "softfloat-eps-override"
