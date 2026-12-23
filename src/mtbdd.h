@@ -83,10 +83,14 @@ typedef leaf_scalar_t prob_t;
  * 
  * @param target target qubit index
  * 
- * @param curr_state current state vector (determined by previous measurements)
- * 
+ * @param curr_state outcomes so far, indexed by qubit (NOT_MEASURED_CHAR if none)
+ *
+ * @return the number of equal paths skipped, 2^k, as a prob_t (exact)
  */
-long get_coef(uint32_t start, uint32_t end, uint32_t target, char *curr_state);
+prob_t get_coef(uint32_t start, uint32_t end, uint32_t target, char *curr_state);
+
+/// 2^k as a prob_t, exact while in the type's range
+prob_t prob_pow2(uint32_t k);
 
 /**
  * Computes the sum of all probabilities in the quantum state t.

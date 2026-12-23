@@ -13,6 +13,7 @@
 #include "medusa_mem_track.h"
 #include "qparam.h"
 #include "symexp_list.h"
+#include "norm_track.h"
 
 #include <stdint.h>
 #include <sys/types.h>
@@ -1377,6 +1378,83 @@ static void test_unary_apply_param_without_converter(void) {
     TEST_ASSERT(n > 0 && strstr(msg, "no converter for this operation") != NULL);
 }
 
+/* #91: path counts and skip coefficients are powers of two in prob_t; they were
+ * integer shifts, undefined from 32 (get_coef, int) or 64 (qBDD_total_prob,
+ * uint64_t) skipped variables on. */
+static void test_prob_pow2_and_total_prob_past_64(void) {
+    TEST_SECTION("prob_pow2 / get_coef / total_prob past 64 skipped variables");
+
+    TEST_ASSERT(PROB_TO_D(prob_pow2(0)) == 1.0);
+    TEST_ASSERT(PROB_TO_D(prob_pow2(1)) == 2.0);
+    TEST_ASSERT(PROB_TO_D(prob_pow2(10)) == 1024.0);
+    TEST_ASSERT_NEAR(PROB_TO_D(prob_pow2(70)) / ldexp(1.0, 70), 1.0, 0.0);
+
+    char st[41];
+    memset(st, NOT_MEASURED_CHAR, 40);
+    st[40] = '\0';
+    /* a node at 0 with its child at 40, measuring 39: 2^(40-39-1) * 2^39 */
+    TEST_ASSERT_NEAR(PROB_TO_D(get_coef(0, 40, 39, st)) / ldexp(1.0, 39), 1.0, 0.0);
+    /* measuring 0 from 0 to 40: 2^39 */
+    TEST_ASSERT_NEAR(PROB_TO_D(get_coef(0, 40, 0, st)) / ldexp(1.0, 39), 1.0, 0.0);
+    st[5] = '1';   /* a measured qubit before the target is not a skip */
+    TEST_ASSERT_NEAR(PROB_TO_D(get_coef(0, 40, 39, st)) / ldexp(1.0, 38), 1.0, 0.0);
+
+    /* A 70-qubit uniform state is one terminal with |amp|^2 = 2^-70 below 2^70
+     * equal paths: the total is 1 (it was 2^-70 * 2^6). */
+    setup_pkg();
+    LEAF_TYPE *amp = heap_leaf(ldexp(1.0, -35), 0.0);
+    qBDD t = qBDD_maketerminal(qBDD_classicLType(), amp);
+    qBDD_protect(t);
+    TEST_ASSERT_NEAR(PROB_TO_D(qBDD_total_prob(t, 70)), 1.0, UNIT_EPS(1e-12));
+    TEST_ASSERT_NEAR(PROB_TO_D(qBDD_total_prob(t, 64)), ldexp(1.0, -6), UNIT_EPS(1e-12));
+    qBDD_unprotect(t);
+    freePackage();
+}
+
+/* #91: max_dev is reset per norm-tracking run, not carried over from the last. */
+static void test_norm_track_max_dev_reset(void) {
+    TEST_SECTION("norm_track: max_norm_dev starts afresh in each run");
+
+    char path[] = "/tmp/medusa_unit_norm_XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT(fd >= 0);
+    if (fd < 0)
+        return;
+    close(fd);
+
+    setup_pkg();
+    LEAF_TYPE *half = heap_leaf(0.5, 0.0);   /* |amp|^2 = 1/4 on 1 qubit: 1/2 */
+    qBDD t = qBDD_maketerminal(qBDD_classicLType(), half);
+    qBDD_protect(t);
+    TEST_ASSERT(norm_track_init(path) == 0);
+    norm_track_record("off", t, 1);           /* deviation 1/2 */
+    norm_track_close();
+
+    LEAF_TYPE *one = heap_leaf(sqrt(0.5), 0.0);
+    qBDD u = qBDD_maketerminal(qBDD_classicLType(), one);
+    qBDD_protect(u);
+    TEST_ASSERT(norm_track_init(path) == 0);
+    norm_track_record("exact", u, 1);         /* deviation 0, or nearly */
+    norm_track_close();
+    qBDD_unprotect(u);
+    qBDD_unprotect(t);
+    freePackage();
+
+    char buf[4096] = {0};
+    FILE *f = fopen(path, "r");
+    TEST_ASSERT(f != NULL);
+    if (f) {
+        size_t r = fread(buf, 1, sizeof buf - 1, f);
+        buf[r] = '\0';
+        fclose(f);
+    }
+    unlink(path);
+    const char *m = strstr(buf, "# max_norm_dev:");
+    TEST_ASSERT(m != NULL);
+    if (m)
+        TEST_ASSERT_NEAR(strtod(m + strlen("# max_norm_dev:"), NULL), 0.0, UNIT_EPS(1e-12));
+}
+
 int main(void) {
     printf("MEDUSA MoToBuddy API tests\n");
 
@@ -1415,6 +1493,8 @@ int main(void) {
     test_x_flips_computational_basis();
     test_grover_2q_marks_11();
     test_bell_state();
+    test_prob_pow2_and_total_prob_past_64();
+    test_norm_track_max_dev_reset();
     test_cnot_protect_balance();
     test_toffoli_norm_regression();
 
