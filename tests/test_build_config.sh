@@ -21,8 +21,8 @@
 #   softfloat-eps-override  LEAF_ABS_EPS / LEAF_REL_EPS with SoftFloat is an
 #                    #error in the header and an error in make (which would
 #                    otherwise only relink up-to-date objects), not ignored
-#                    - except for the buddy_doubles_f32/f64/f80 aliases, which
-#                    build another leaf type than the default f128
+#                    - only where the f128 float leaves are built, not for
+#                    the f32/f64/f80 aliases, the GMP build or clean
 #   gmp-no-quadmath  the GMP links do not pass -lquadmath, which macOS does
 #                    not have (checked on the commands: a Linux linker with
 #                    --as-needed drops it from the binary either way), and the
@@ -216,9 +216,10 @@ for eps in LEAF_ABS_EPS=1e-6 LEAF_REL_EPS=1e-20; do
         bad+=" make ${eps}"
     fi
 done
-# f128 is only the default leaf type: the f32/f64/f80 aliases take the
-# overrides (their own make builds the other type), the f128 one does not.
-for alias in buddy_doubles_f32 buddy_doubles_f64 buddy_doubles_f80; do
+# Only a build of the f128 float leaves refuses: f128 is only the default leaf
+# type, so the f32/f64/f80 aliases (their own make builds the other type), the
+# GMP build and clean take the overrides; the f128 alias does not.
+for alias in buddy_doubles_f32 buddy_doubles_f64 buddy_doubles_f80 buddy_gmp clean; do
     make --no-print-directory -n "${alias}" SOFTFLOAT=1 LEAF_ABS_EPS=1e-6 \
         > "${WORKDIR}/sf-eps-alias.log" 2>&1 || bad+=" make ${alias} (refused)"
 done
