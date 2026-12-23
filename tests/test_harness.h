@@ -116,7 +116,7 @@ static inline void test_section_begin(const char *name) {
 #define TEST_ASSERT_NEAR(a, b, eps) do { \
     g_tests_run++; \
     double _a = (double)(a), _b = (double)(b), _e = (double)(eps); \
-    if (fabs(_a - _b) > _e) { \
+    if (!(fabs(_a - _b) <= _e)) { /* a NaN fails too */ \
         fprintf(stderr, "FAIL %s:%d: |%g - %g| > %g\n", __FILE__, __LINE__, _a, _b, _e); \
         g_tests_failed++; \
     } \
@@ -128,7 +128,7 @@ static inline void test_section_begin(const char *name) {
 #define TEST_ASSERT_NEAR_MSG(a, b, eps, msg) do { \
     g_tests_run++; \
     double _a = (double)(a), _b = (double)(b), _e = (double)(eps); \
-    if (fabs(_a - _b) > _e) { \
+    if (!(fabs(_a - _b) <= _e)) { /* a NaN fails too */ \
         fprintf(stderr, "FAIL %s:%d: |%g - %g| > %g - %s\n", \
                 __FILE__, __LINE__, _a, _b, _e, (msg)); \
         g_tests_failed++; \
