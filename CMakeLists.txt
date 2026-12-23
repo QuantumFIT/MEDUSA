@@ -156,6 +156,18 @@ endif()
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
+# GCC in C++ mode (-std=c++17, not gnu++17) accepts the q suffix of the
+# __float128 literals in the f128 leaf header (1.0q) only with
+# -fext-numeric-literals. Other compilers do not know the flag, and clang
+# rejects it as an unknown argument (Apple clang's C++ gate variants failed on
+# it); they get none.
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag(-fext-numeric-literals MEDUSA_CXX_EXT_NUMERIC_LITERALS)
+set(MEDUSA_CXX_LITERAL_FLAGS "")
+if(MEDUSA_CXX_EXT_NUMERIC_LITERALS)
+  set(MEDUSA_CXX_LITERAL_FLAGS -fext-numeric-literals)
+endif()
+
 set(SRC        ${CMAKE_SOURCE_DIR}/src)
 set(IFACE      ${SRC}/interface_implementations)
 set(BACKENDS   ${IFACE}/backends)
@@ -339,7 +351,7 @@ function(medusa_variant name)
   target_compile_definitions(${cfg} INTERFACE ${_defs})
   target_compile_options(${cfg} INTERFACE
     "SHELL:-include ${_leaf_hdr}" "SHELL:-include ${_iface_hdr}"
-    $<$<COMPILE_LANGUAGE:CXX>:-fext-numeric-literals>)
+    $<$<COMPILE_LANGUAGE:CXX>:${MEDUSA_CXX_LITERAL_FLAGS}>)
   target_link_libraries(${cfg} INTERFACE ${GMP_LIBRARY} Threads::Threads m)
   if(V_LEAF STREQUAL "f128" AND MEDUSA_F128_LIBS)
     # libquadmath, only where the leaf header falls back to it (no glibc), or
