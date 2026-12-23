@@ -190,9 +190,10 @@ else ifeq ($(LEAF_FLOAT_TYPE), 2)
 else ifeq ($(LEAF_FLOAT_TYPE), 3)
   FLOAT_SUFFIX := f128
   # Without glibc's *f128 functions (musl, FreeBSD, macOS on x86_64 with GCC)
-  # the leaf header falls back to GCC's libquadmath; link it only then.
+  # the leaf header falls back to GCC's libquadmath; link it only then. Asked
+  # with the build's own flags, so a --sysroot (another glibc) counts.
   F128_USES_LIBQUADMATH := $(shell printf '\043include "leaf_primitive_double.h"\n\043ifdef LEAF_QUAD_LIBQUADMATH\nMEDUSA_F128_LIBQUADMATH\n\043endif\n' \
-      | $(CC) -E -P -DLEAF_FLOAT_TYPE=3 -Isrc/interface_implementations/leaf_primitives -x c - 2>/dev/null \
+      | $(CC) $(CPPFLAGS) $(CFLAGS) -E -P -DLEAF_FLOAT_TYPE=3 -Isrc/interface_implementations/leaf_primitives -x c - 2>/dev/null \
       | grep -c MEDUSA_F128_LIBQUADMATH)
   ifneq ($(F128_USES_LIBQUADMATH),0)
     CLIBS += -lquadmath

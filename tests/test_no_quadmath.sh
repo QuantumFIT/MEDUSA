@@ -29,23 +29,32 @@ fail() { echo "FAIL $1: $2"; summary_record "$1" 1; }
 # Makefile generators write each target's link command to
 # CMakeFiles/<target>.dir/link.txt - MEDUSA's in the top directory and tests/,
 # the dependencies' under _deps/, which are not looked at. Ninja keeps them in
-# build.ninja, as the LINK_LIBRARIES and LINK_FLAGS of each link edge.
+# build.ninja, as the LINK_LIBRARIES and LINK_FLAGS of each link edge; the
+# multi-config Ninja generator in CMakeFiles/impl-<Config>.ninja instead.
 links=()
 for f in "${BUILD}"/CMakeFiles/*.dir/link.txt "${BUILD}"/tests/CMakeFiles/*.dir/link.txt; do
     [[ -f "$f" ]] && links+=("$f")
 done
+ninja=()
+for f in "${BUILD}/build.ninja" "${BUILD}"/CMakeFiles/impl-*.ninja; do
+    [[ -f "$f" ]] && ninja+=("$f")
+done
+LINK_VARS='^ *(LINK_LIBRARIES|LINK_FLAGS) ='
 if [[ ${#links[@]} -gt 0 ]]; then
     if bad=$(grep -l quadmath "${links[@]}"); then
         fail "links" "quadmath in: $(echo "${bad}" | sed "s|${BUILD}/||" | tr '\n' ' ')"
     else
         pass "links"
     fi
-elif [[ -f "${BUILD}/build.ninja" ]]; then
-    n=$(grep -cE '^ *(LINK_LIBRARIES|LINK_FLAGS) =' "${BUILD}/build.ninja" || true)
+elif [[ ${#ninja[@]} -gt 0 ]]; then
+    # One grep each, on the files: under pipefail a `grep | grep -q` reports
+    # the first grep's SIGPIPE when the second one stops at a match, and the
+    # forbidden link would pass.
+    n=$(cat "${ninja[@]}" | grep -cE "${LINK_VARS}" || true)
     if [[ "${n}" -eq 0 ]]; then
-        fail "links" "no link commands in ${BUILD}/build.ninja"
-    elif grep -E '^ *(LINK_LIBRARIES|LINK_FLAGS) =' "${BUILD}/build.ninja" | grep -q quadmath; then
-        fail "links" "quadmath in a link command of ${BUILD}/build.ninja"
+        fail "links" "no link commands in ${ninja[*]#"${BUILD}/"}"
+    elif grep -qE "${LINK_VARS}.*quadmath" "${ninja[@]}"; then
+        fail "links" "quadmath in a link command of ${ninja[*]#"${BUILD}/"}"
     else
         pass "links"
     fi
@@ -61,12 +70,12 @@ deps() {
 }
 checked=0
 bad=""
-for b in "${BUILD}"/bin/*; do
-    [[ -f "$b" && -x "$b" && ! -L "$b" ]] || continue
+# bin/, or bin/<Config>/ with a multi-config generator.
+while IFS= read -r -d '' b; do
     checked=$((checked + 1))
     out=$(deps "$b") || { bad+=" $(basename "$b")(no readelf/otool)"; continue; }
     grep -q quadmath <<< "${out}" && bad+=" $(basename "$b")"
-done
+done < <(find "${BUILD}/bin" -maxdepth 2 -type f -perm -u+x -print0 2> /dev/null)
 if [[ "${checked}" -eq 0 ]]; then
     fail "binaries" "no executables in ${BUILD}/bin (build first)"
 elif [[ -n "${bad}" ]]; then
