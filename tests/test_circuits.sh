@@ -141,6 +141,38 @@ else
     summary_record "BV-01-measure" 1
 fi
 
+# Sampling a Bell pair: the first qubit is 1 with probability 1/2, so both
+# outcomes of the sampler are taken, and the second qubit then has probability
+# exactly 0 or 1 (the rounding branches). Only 00 and 11 may come out, both of
+# them, and all the samples are counted.
+cat > "${WORKDIR}/bell_measure.qasm" <<'QASM'
+OPENQASM 2.0;
+include "qelib1.inc";
+qreg q[2];
+creg c[2];
+h q[0];
+cx q[0], q[1];
+measure q[0] -> c[0];
+measure q[1] -> c[1];
+QASM
+bell_out="${WORKDIR}/bell_measure.txt"
+if "${BIN}" --file "${WORKDIR}/bell_measure.qasm" --measure "${bell_out}" --nsamples 200 \
+        >"${OUT}" 2>&1 \
+    && python3 - "${bell_out}" <<'PY'
+import re, sys
+counts = dict(re.findall(r"'([01]+)'\s+(\d+)", open(sys.argv[1]).read()))
+ok = set(counts) == {"00", "11"} and sum(map(int, counts.values())) == 200
+sys.exit(0 if ok else 1)
+PY
+then
+    echo "OK   bell-measure-samples"
+    summary_record "bell-measure-samples" 0
+else
+    echo "FAIL bell-measure-samples: expected only 00 and 11, both, 200 in all"
+    cat "${bell_out}" "${OUT}" 2>/dev/null || true
+    summary_record "bell-measure-samples" 1
+fi
+
 # --info on a circuit with loops: the totals and a line per loop.
 if "${BIN}" --file "${ROOT}/benchmarks/no-measure/LP-Grover/05.qasm" --info >"${OUT}" 2>&1 \
         && grep -q '^Time=' "${OUT}" && grep -q 'Loop\[0\] - Total time=' "${OUT}"; then

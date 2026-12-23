@@ -1234,6 +1234,49 @@ static void test_hash_ignores_scalar_padding(void) {
     destroy_owned_leaf(l1); free(l1);
 }
 
+/* Paths no circuit in the suites reaches: the 1/sqrt(2)^k and mpz scalings of
+ * a primitive (the symbolic results use the unscaled forms), mulPhaseLeaf (only
+ * MOSF's phase gates call it), and the probability of the false terminal. */
+static void test_leaf_scaling_phase_and_false_prob(void) {
+    TEST_SECTION("primitive scaling, mulPhaseLeaf, probability of false");
+
+    leaf_primitive_t x, r;
+    init_generic(x);
+    init_generic(r);
+    set_d_generic(x, 3.0);
+    mpz_t k;
+    mpz_init_set_si(k, 2);
+    mul_inv_sqrt2_pow_generic(r, x, k);            /* 3 / sqrt(2)^2 */
+    TEST_ASSERT_NEAR(to_double_generic(r), 1.5, UNIT_EPS(1e-12));
+    mpz_set_si(k, -2);
+    mul_inv_sqrt2_pow_generic(r, x, k);            /* 3 * sqrt(2)^2 */
+    TEST_ASSERT_NEAR(to_double_generic(r), 6.0, UNIT_EPS(1e-12));
+    mpz_set_si(k, 5);
+    mul_mpz_generic(r, x, k);
+    TEST_ASSERT_NEAR(to_double_generic(r), 15.0, UNIT_EPS(1e-12));
+    mpz_clear(k);
+    clear_generic(x);
+    clear_generic(r);
+
+    /* (1 + 2i) * (0.6 + 0.8i) = -1 + 2i */
+    PhaseParam ph = { 0.6, 0.8 };
+    LEAF_TYPE z = make_leaf(1.0, 2.0);
+    LEAF_TYPE zp = mulPhaseLeaf(z, (size_t)(uintptr_t)&ph);
+    TEST_ASSERT(zp.pImpl != NULL && zp.pImpl != z.pImpl);
+    if (zp.pImpl) {
+        TEST_ASSERT_NEAR(to_double_generic(zp.pImpl->re), -1.0, UNIT_EPS(1e-12));
+        TEST_ASSERT_NEAR(to_double_generic(zp.pImpl->im), 2.0, UNIT_EPS(1e-12));
+        destroy_owned_leaf(&zp);
+    }
+    destroy_owned_leaf(&z);
+    LEAF_TYPE none = { NULL };
+    TEST_ASSERT(mulPhaseLeaf(none, (size_t)(uintptr_t)&ph).pImpl == NULL);
+
+    setup_pkg();
+    TEST_ASSERT(LEAF_S_TO_DOUBLE(qBDD_calculateProb(qBDD_false())) == 0.0);
+    freePackage();
+}
+
 static void test_get_terminal_value_null_safe_on_false(void) {
     TEST_SECTION("false terminal / NULL leaf handling in apply");
 
@@ -1365,6 +1408,7 @@ int main(void) {
     test_apply_cancel_and_reuse_terminals();
     test_unary_apply_identity_free_path();
     test_get_terminal_value_null_safe_on_false();
+    test_leaf_scaling_phase_and_false_prob();
     test_many_terminals_survive_gc_when_protected();
     test_stress_gates_with_gc_terminals_intact();
     test_gates_norm_and_idempotence();
