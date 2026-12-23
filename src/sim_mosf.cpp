@@ -46,7 +46,9 @@ extern "C" bool sim_mosf_file(FILE *in, qBDD *circ, const sim_flags_t *flags, si
         reg.node_ops["phase_mul"] = [](const mosf::json& j) -> NodeOp {
             double theta = j.at("phase").get<double>();
 
-            constexpr double PI = std::acos(-1.0);
+            // std::acos is not constexpr in standard C++ (GCC allows it as an
+            // extension; clang does not), so the value itself.
+            constexpr double PI = 3.14159265358979323846;
             constexpr double EPS = 1e-12;
 
             // Fast paths -- avoid cos/sin entirely
