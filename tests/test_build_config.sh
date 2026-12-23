@@ -223,7 +223,14 @@ make --no-print-directory buddy_doubles LEAF_FLOAT_TYPE=3 SOFTFLOAT=1 \
     SOFTFLOAT_DIR="${WORKDIR}/sf-none2/softfloat" SOFTFLOAT_REPO="${NOREPO}" \
     OBJ_ROOT="${WORKDIR}/obj-sf-none2" > "${WORKDIR}/sf-none2.log" 2>&1 || rc=$?
 nobj=$( { find "${WORKDIR}/obj-sf-none2" -name '*.o' 2> /dev/null || true; } | wc -l)
-[[ "${rc}" -ne 0 && "${nobj}" -eq 0 ]] || bad+=" build(exit ${rc}, ${nobj} objects)"
+# ...and it stops there because the fetch failed, not for another reason (a
+# compile that no longer waits for softfloat-lib would fail on softfloat.h).
+if [[ "${rc}" -eq 0 || "${nobj}" -ne 0 ]] \
+   || ! grep -q 'building it (make init-softfloat)' "${WORKDIR}/sf-none2.log" \
+   || ! grep -qF "${NOREPO}" "${WORKDIR}/sf-none2.log" \
+   || grep -q 'softfloat\.h' "${WORKDIR}/sf-none2.log"; then
+    bad+=" build(exit ${rc}, ${nobj} objects, no failed fetch)"
+fi
 # A dry run prints the check but runs nothing: no fetch, no directory.
 rc=0
 make --no-print-directory -n buddy_doubles LEAF_FLOAT_TYPE=3 SOFTFLOAT=1 \

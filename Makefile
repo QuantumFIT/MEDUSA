@@ -1216,7 +1216,10 @@ softfloat-eps-check:
 # fetch it into the same directory: the second waits, then finds it built. It
 # holds the owner's PID; a lock whose owner is gone (a build killed with
 # SIGKILL) is taken over, and so is one without a PID after a minute (killed
-# between taking it and writing the PID).
+# between taking it and writing the PID). Taking over is itself serialized
+# (SOFTFLOAT_LOCK.takeover), and the stale owner is checked again inside it, so
+# of two waiters that saw the same dead owner, the second cannot remove the
+# lock the first has just taken.
 #
 # The sub-make is named through SOFTFLOAT_INIT, not as $(MAKE) in the recipe:
 # GNU make runs a recipe line that names $(MAKE) even under make -n, and a dry
@@ -1231,15 +1234,23 @@ $(SOFTFLOAT_LIB): | softfloat-lib ;
 softfloat-lib:
 	@softfloat_ok() { [ -f $(SOFTFLOAT_LIB) ] && \
 	      [ "$$(cat $(SOFTFLOAT_STAMP) 2>/dev/null)" = "$(SOFTFLOAT_BUILT)" ]; }; \
+	stale() { if [ -n "$$1" ]; then ! kill -0 "$$1" 2>/dev/null; \
+	          else [ -d $(SOFTFLOAT_LOCK) ] && [ -n "$$(find $(SOFTFLOAT_LOCK) -maxdepth 0 -mmin +1)" ]; fi; }; \
 	if ! softfloat_ok; then \
 	    mkdir -p $(dir $(SOFTFLOAT_DIR)) || exit 1; \
 	    until mkdir $(SOFTFLOAT_LOCK) 2>/dev/null; do \
 	        [ -d $(SOFTFLOAT_LOCK) ] || { echo >&2 "error: cannot create $(SOFTFLOAT_LOCK)"; exit 1; }; \
 	        owner=$$(cat $(SOFTFLOAT_LOCK)/pid 2>/dev/null); \
-	        if { [ -n "$$owner" ] && ! kill -0 "$$owner" 2>/dev/null; } || \
-	           { [ -z "$$owner" ] && [ -n "$$(find $(SOFTFLOAT_LOCK) -maxdepth 0 -mmin +1)" ]; }; then \
-	            echo "removing a stale $(SOFTFLOAT_LOCK) (its make is gone)"; \
-	            rm -rf $(SOFTFLOAT_LOCK); continue; \
+	        if stale "$$owner"; then \
+	            if mkdir $(SOFTFLOAT_LOCK).takeover 2>/dev/null; then \
+	                if [ "$$(cat $(SOFTFLOAT_LOCK)/pid 2>/dev/null)" = "$$owner" ] && stale "$$owner"; then \
+	                    echo "removing a stale $(SOFTFLOAT_LOCK) (its make is gone)"; \
+	                    rm -rf $(SOFTFLOAT_LOCK); \
+	                fi; \
+	                rmdir $(SOFTFLOAT_LOCK).takeover; continue; \
+	            elif [ -n "$$(find $(SOFTFLOAT_LOCK).takeover -maxdepth 0 -mmin +1 2>/dev/null)" ]; then \
+	                rmdir $(SOFTFLOAT_LOCK).takeover 2>/dev/null; continue; \
+	            fi; \
 	        fi; \
 	        [ -n "$$waited" ] || echo "waiting for $(SOFTFLOAT_LOCK): make $$owner is building SoftFloat"; \
 	        waited=1; sleep 1; \
