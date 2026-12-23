@@ -138,7 +138,7 @@ typedef long double     leaf_scalar_t;
 #endif
 #endif
 #if !defined(LEAF_QUAD_GLIBC) && !defined(LEAF_QUAD_LIBQUADMATH)
-#error "LEAF_FLOAT_TYPE=3 (f128) needs glibc's roundf128/sqrtf128/powf128/strfromf128 (glibc 2.26 or newer is needed) or GCC's libquadmath (quadmath.h), and this platform has neither: use the SoftFloat build (make init-softfloat, then SOFTFLOAT=1), or build another leaf type, e.g. f64 (make buddy_doubles_f64, or -DMEDUSA_FLOAT_TYPES=f64 with CMake)"
+#error "LEAF_FLOAT_TYPE=3 (f128) needs glibc's roundf128/sqrtf128/powf128/strfromf128 (glibc 2.26 or newer is needed) or GCC's libquadmath (quadmath.h), and this platform has neither: use f128 on SoftFloat (SOFTFLOAT=1 with the Makefile, which builds SoftFloat itself; CMake takes it by itself), or build another leaf type, e.g. f64 (make buddy_doubles_f64, or -DMEDUSA_FLOAT_TYPES=f64 with CMake)"
 #endif
 
 #ifdef LEAF_QUAD_LIBQUADMATH
@@ -202,7 +202,7 @@ static inline leaf_scalar_t leaf_abs_q(leaf_scalar_t x) {
 #define LEAF_SQRT2INV   0.707106781186547524400844362104849039q
 
 #else
-#error "LEAF_FLOAT_TYPE=3 (f128, the default) needs an IEEE binary128 type: __float128 or a 128-bit long double. This target has neither (e.g. arm64 macOS): use the SoftFloat build (make init-softfloat, then SOFTFLOAT=1, the default on macOS), or build another leaf type, e.g. f64 (make buddy_doubles_f64, or -DMEDUSA_FLOAT_TYPES=f64 with CMake)"
+#error "LEAF_FLOAT_TYPE=3 (f128, the default) needs an IEEE binary128 type: __float128 or a 128-bit long double. This target has neither (e.g. arm64 macOS): use f128 on SoftFloat (SOFTFLOAT=1 with the Makefile, the default on macOS, which builds SoftFloat itself; CMake takes it by itself), or build another leaf type, e.g. f64 (make buddy_doubles_f64, or -DMEDUSA_FLOAT_TYPES=f64 with CMake)"
 #endif
 
 #else

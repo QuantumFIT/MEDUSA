@@ -14,11 +14,14 @@
 #   f128-no-quadmath-link with glibc, the f128 links do not pass -lquadmath
 #   softfloat-off    SOFTFLOAT=0: the f128 commands carry neither
 #                    -DLEAF_F128_SOFTFLOAT nor softfloat.a
-#   softfloat-missing-lib  SOFTFLOAT=1 without a usable lib/softfloat (none,
+#   softfloat-auto-build  SOFTFLOAT=1 without a usable lib/softfloat (none,
 #                    one built before its state was thread-local, or one built
-#                    from another pin or other options): the float
-#                    build stops with the init-softfloat hint before compiling
-#                    anything, and the GMP build does not need SoftFloat
+#                    from another pin or other options) builds it first (make
+#                    init-softfloat), one that is usable is left alone, a
+#                    failed fetch stops before anything compiles, and the GMP
+#                    build does not need SoftFloat
+#   softfloat-pins-agree  the Makefile and cmake/softfloat.cmake pin the same
+#                    SoftFloat commit and build it with the same options
 #   softfloat-eps-override  LEAF_ABS_EPS / LEAF_REL_EPS with SoftFloat is an
 #                    #error in the header and an error in make (which would
 #                    otherwise only relink up-to-date objects), not ignored
@@ -168,26 +171,48 @@ fi
 
 # No SoftFloat at all, one built before it had thread-local state (a library
 # but no stamp), and one built from another pin or other options (a stamp with
-# other contents, or an older empty one): all must stop at the hint, before any
-# object exists.
+# other contents, or an older empty one): softfloat-lib, which the f128 build
+# waits for, fetches and builds it (init-softfloat). Checked with a repository
+# that does not exist, so nothing is downloaded: the fetch is attempted and
+# fails, and the f128 build stops before any object exists. A usable one
+# (matching stamp and a library) is left alone. A dry run fetches nothing.
 bad=""
-for sf in sf-stale sf-other sf-empty; do
+for sf in sf-stale sf-other sf-empty sf-good; do
     mkdir -p "${WORKDIR}/${sf}/build/Linux-x86_64-GCC"
     : > "${WORKDIR}/${sf}/build/Linux-x86_64-GCC/softfloat.a"
 done
 echo "0000000 -DSOFTFLOAT_ROUND_ODD" > "${WORKDIR}/sf-other/.medusa-thread-local"
 : > "${WORKDIR}/sf-empty/.medusa-thread-local"
-for sf in sf-none sf-stale sf-other sf-empty; do
+make --no-print-directory -s -f Makefile -f - sf-built <<< 'sf-built: ; @echo $(SOFTFLOAT_BUILT)' \
+    > "${WORKDIR}/sf-good/.medusa-thread-local"
+NOREPO="${WORKDIR}/no-such-repo"
+for sf in sf-none sf-stale sf-other sf-empty sf-good; do
     rc=0
-    make --no-print-directory buddy_doubles LEAF_FLOAT_TYPE=3 SOFTFLOAT=1 \
-        SOFTFLOAT_DIR="${WORKDIR}/${sf}" OBJ_ROOT="${WORKDIR}/obj-${sf}" \
-        > "${WORKDIR}/${sf}.log" 2>&1 || rc=$?
-    nobj=$( { find "${WORKDIR}/obj-${sf}" -name '*.o' 2> /dev/null || true; } | wc -l)
-    if [[ "${rc}" -eq 0 ]] || ! grep -q 'Run: make init-softfloat' "${WORKDIR}/${sf}.log" \
-       || [[ "${nobj}" -ne 0 ]]; then
-        bad+=" ${sf}(exit ${rc}, ${nobj} objects)"
+    make --no-print-directory softfloat-lib SOFTFLOAT=1 SOFTFLOAT_DIR="${WORKDIR}/${sf}" \
+        SOFTFLOAT_REPO="${NOREPO}" > "${WORKDIR}/${sf}-lib.log" 2>&1 || rc=$?
+    if [[ "${sf}" == sf-good ]]; then
+        [[ "${rc}" -eq 0 && ! -s "${WORKDIR}/${sf}-lib.log" ]] || bad+=" ${sf}(rebuilt: exit ${rc})"
+    elif [[ "${rc}" -eq 0 ]] || ! grep -q 'building it (make init-softfloat)' "${WORKDIR}/${sf}-lib.log" \
+         || ! grep -qF "${NOREPO}" "${WORKDIR}/${sf}-lib.log"; then
+        bad+=" ${sf}(no fetch: exit ${rc})"
     fi
+    [[ -e "${WORKDIR}/${sf}.lock" ]] && bad+=" ${sf}(lock left behind)"
 done
+# The whole f128 build stops at the failed fetch, before compiling anything.
+rc=0
+mkdir -p "${WORKDIR}/sf-none2"
+make --no-print-directory buddy_doubles LEAF_FLOAT_TYPE=3 SOFTFLOAT=1 \
+    SOFTFLOAT_DIR="${WORKDIR}/sf-none2/softfloat" SOFTFLOAT_REPO="${NOREPO}" \
+    OBJ_ROOT="${WORKDIR}/obj-sf-none2" > "${WORKDIR}/sf-none2.log" 2>&1 || rc=$?
+nobj=$( { find "${WORKDIR}/obj-sf-none2" -name '*.o' 2> /dev/null || true; } | wc -l)
+[[ "${rc}" -ne 0 && "${nobj}" -eq 0 ]] || bad+=" build(exit ${rc}, ${nobj} objects)"
+# A dry run prints the check but runs nothing: no fetch, no directory.
+rc=0
+make --no-print-directory -n buddy_doubles LEAF_FLOAT_TYPE=3 SOFTFLOAT=1 \
+    SOFTFLOAT_DIR="${WORKDIR}/sf-dry" OBJ_ROOT="${WORKDIR}/obj-sf-dry" \
+    > "${WORKDIR}/sf-dry.log" 2>&1 || rc=$?
+[[ "${rc}" -eq 0 && ! -e "${WORKDIR}/sf-dry" && ! -e "${WORKDIR}/sf-dry.lock" ]] \
+    || bad+=" dry-run(exit ${rc})"
 # The GMP build with SoftFloat selected neither waits for it nor links it.
 rc=0
 make --no-print-directory -n -B buddy_gmp SOFTFLOAT=1 SOFTFLOAT_DIR="${WORKDIR}/sf-none" \
@@ -196,10 +221,23 @@ if [[ "${rc}" -ne 0 ]] || grep -q 'init-softfloat\|softfloat\.a' "${WORKDIR}/sf-
     bad+=" buddy_gmp(exit ${rc})"
 fi
 if [[ -z "${bad}" ]]; then
-    pass "softfloat-missing-lib"
+    pass "softfloat-auto-build"
 else
-    fail "softfloat-missing-lib" "${bad# }"
-    tail -3 "${WORKDIR}/sf-none.log" 2> /dev/null || true
+    fail "softfloat-auto-build" "${bad# }"
+    tail -3 "${WORKDIR}/sf-none-lib.log" 2> /dev/null || true
+fi
+
+# The two builds pin SoftFloat each; they must agree, commit and options.
+mk_commit=$(sed -n 's/^SOFTFLOAT_COMMIT *:= *//p' Makefile)
+cm_commit=$(sed -n 's/^set(MEDUSA_SOFTFLOAT_COMMIT *"\([0-9a-f]*\)".*/\1/p' cmake/softfloat.cmake)
+mk_opts=$(make --no-print-directory -s -f Makefile -f - sf-opts <<< 'sf-opts: ; @echo $(SOFTFLOAT_OPTS)' \
+          | tr ' ' '\n' | sed -n 's/^-D//p' | sort | tr '\n' ' ')
+cm_opts=$(sed -n '/^set(MEDUSA_SOFTFLOAT_OPTS/,/)/p' cmake/softfloat.cmake \
+          | sed 's/set(MEDUSA_SOFTFLOAT_OPTS//; s/)//' | tr -s ' \n' '\n' | sed '/^$/d' | sort | tr '\n' ' ')
+if [[ -n "${mk_commit}" && "${mk_commit}" == "${cm_commit}" && -n "${mk_opts}" && "${mk_opts}" == "${cm_opts}" ]]; then
+    pass "softfloat-pins-agree"
+else
+    fail "softfloat-pins-agree" "Makefile ${mk_commit} [${mk_opts}] vs cmake/softfloat.cmake ${cm_commit} [${cm_opts}]"
 fi
 
 # The epsilon check comes first in leaf_f128_soft.h, so this needs no SoftFloat.

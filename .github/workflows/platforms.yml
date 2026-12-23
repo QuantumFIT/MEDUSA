@@ -93,15 +93,14 @@ jobs:
           echo "CC=clang" >> "${GITHUB_ENV}"
           echo "CXX=clang++" >> "${GITHUB_ENV}"
 
-      # SoftFloat f128 has no CMake build yet: the probe builds and tests it
-      # with the Makefile, which needs MoToBuddy in lib/ (make init). On the
-      # command line: the Makefile sets CC := gcc, which would replace an
-      # environment CC=clang and reach MoToBuddy's CMake as gcc.
-      - name: Build MoToBuddy and SoftFloat for the Makefile
+      # The probe also builds SoftFloat f128 with the Makefile, which needs
+      # MoToBuddy in lib/ (make init); SoftFloat itself the build fetches and
+      # builds (no make init-softfloat, so that path is tested). On the command
+      # line: the Makefile sets CC := gcc, which would replace an environment
+      # CC=clang and reach MoToBuddy's CMake as gcc.
+      - name: Build MoToBuddy for the Makefile
         if: matrix.softfloat
-        run: |
-          make init CC="${CC:-gcc}" CXX="${CXX:-g++}"
-          make init-softfloat
+        run: make init CC="${CC:-gcc}" CXX="${CXX:-g++}"
 
       - name: Probe
         run: bash .github/scripts/platform-probe.sh
@@ -121,13 +120,9 @@ jobs:
     env:
       PLATFORM: macOS 15 arm64, Apple clang
       # arm64 macOS has no binary128 type (neither __float128 nor a 128-bit
-      # long double), so the native f128 build stops; f128 runs on SoftFloat
-      # there, which the probe builds with the Makefile (SOFTFLOAT=1 is the
-      # default on macOS).
-      EXPECT_FAIL: build-f128
-      # ...and only for that reason: the leaf header's #error, as CMake's f128
-      # check reports it (CMake wraps the message, so a short piece of it).
-      EXPECT_FAIL_MATCH: IEEE binary128 type
+      # long double): f128 runs on SoftFloat, which CMake fetches and builds
+      # by itself (MEDUSA_F128_SOFTFLOAT=AUTO) and the Makefile too
+      # (SOFTFLOAT=1 is the default on macOS). Nothing is expected to fail.
     steps:
       - uses: actions/checkout@v7
 
@@ -145,10 +140,9 @@ jobs:
           echo "CPATH=${p}/include" >> "${GITHUB_ENV}"
           echo "LIBRARY_PATH=${p}/lib" >> "${GITHUB_ENV}"
 
-      - name: Build MoToBuddy and SoftFloat for the Makefile
-        run: |
-          make init
-          make init-softfloat
+      # MoToBuddy for the Makefile builds; SoftFloat they fetch themselves.
+      - name: Build MoToBuddy for the Makefile
+        run: make init
 
       - name: Probe
         run: bash .github/scripts/platform-probe.sh

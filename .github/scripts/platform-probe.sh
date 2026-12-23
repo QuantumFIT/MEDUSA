@@ -106,8 +106,14 @@ fi
 # (cmake/check_f128.c), so where f128 cannot work the configure stops with the
 # reason. It is part of the f128 build step, whose log then shows it.
 F128="${PROBE}/f128"
+# Where there is no binary128 type (arm64 macOS), CMake puts f128 on Berkeley
+# SoftFloat by itself (MEDUSA_F128_SOFTFLOAT=AUTO); the SoftFloat Linux job
+# forces it (=ON), so the CMake SoftFloat build is tested next to native f128.
+F128_SF=()
+if [ "${SOFTFLOAT_PROBE:-}" = 1 ]; then F128_SF=(-DMEDUSA_F128_SOFTFLOAT=ON); fi
 build_f128() {
-    configure "${F128}" -DMEDUSA_FLOAT_TYPES=f128 -DMEDUSA_GMP=OFF && build "${F128}" medusa_buddy_doubles_f128
+    configure "${F128}" -DMEDUSA_FLOAT_TYPES=f128 -DMEDUSA_GMP=OFF "${F128_SF[@]}" \
+        && build "${F128}" medusa_buddy_doubles_f128
 }
 probe_leaf "${F128}" f128 unit_api_f128 test_unit_api "${F128}/bin/MEDUSA_buddy_doubles_f128" build_f128
 
@@ -136,9 +142,9 @@ if [ -x "${F128}/bin/MEDUSA_buddy_doubles_f128" ]; then
         fi' _ "${F128}/bin/MEDUSA_buddy_doubles_f128" "${QM}"
 fi
 
-# SoftFloat f128 (#49) has no CMake build yet: on macOS, where it is what f128
-# runs on, and in the Linux job that sets SOFTFLOAT_PROBE=1 it is built and
-# tested with the Makefile (which needs make init and make init-softfloat):
+# f128 on SoftFloat with the Makefile too: on macOS, where it is what f128
+# runs on, and in the Linux job that sets SOFTFLOAT_PROBE=1 it is built (which
+# needs make init; SoftFloat itself the build fetches and builds) and tested:
 # the leaf's own helpers and printing, the unit suite, the Grover matrix and the
 # circuits, and - on Linux, where native binary128 builds next to it - the same
 # results as native f128, digit for digit.
