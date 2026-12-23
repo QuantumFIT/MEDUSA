@@ -229,6 +229,9 @@ else ifeq ($(LEAF_FLOAT_TYPE), 3)
     # anything compiles against softfloat.h.
     F128_LIBS := $(SOFTFLOAT_LIB)
     F128_DEPS := softfloat-lib
+    # A prerequisite of the float test harnesses, so they relink when
+    # softfloat-lib rebuilds the library (the simulator always relinks).
+    F128_LINK_DEPS := $(SOFTFLOAT_LIB)
     # leaf_f128_soft.h has an #error for this too, but only a compile sees it:
     # with the objects up to date, make would just relink and ignore it. So
     # the f128 float leaves wait for a check that fails; it runs only where
@@ -633,7 +636,7 @@ test-unit-leaf-types:
 	    $(TEST_UNIT_BIN) || exit 1; \
 	done
 
-$(TEST_UNIT_BIN): $(TEST_UNIT_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
+$(TEST_UNIT_BIN): $(TEST_UNIT_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_UNIT_OBJS) \
                   $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -642,7 +645,7 @@ $(TEST_UNIT_BIN): $(TEST_UNIT_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST
 	    -o $@ $(TEST_UNIT_SRC) $(TEST_UNIT_OBJS) \
 	    $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a $(CLIBS_DOUBLES)
 
-$(TEST_SEM_BIN): $(TEST_SEM_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
+$(TEST_SEM_BIN): $(TEST_SEM_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_UNIT_OBJS) \
                  $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -695,14 +698,14 @@ run-sylvan-sem: $(TEST_SEM_SYLVAN_BIN)
 run-sylvan-meta: $(TEST_META_SYLVAN_BIN)
 	$(TEST_META_SYLVAN_BIN)
 
-$(TEST_SEM_SYLVAN_BIN): $(TEST_SEM_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_SYLVAN_OBJS)
+$(TEST_SEM_SYLVAN_BIN): $(TEST_SEM_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_SYLVAN_OBJS)
 	@test -n "$(SYLVAN_LIB)" && test -n "$(LACE_LIB)" || \
 	    { echo >&2 "error: libsylvan/liblace not found. Run: make init-sylvan"; exit 1; }
 	$(CC) $(INC_DIRS_SYLVAN) -I $(TEST_DIR) $(CFLAGS) $(SYLVAN_DOUBLES_CFLAGS) \
 	    -o $@ $(TEST_SEM_SRC) $(TEST_SYLVAN_OBJS) \
 	    $(SYLVAN_LIB) $(LACE_LIB) $(CLIBS_DOUBLES)
 
-$(TEST_META_SYLVAN_BIN): $(TEST_META_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_SYLVAN_OBJS)
+$(TEST_META_SYLVAN_BIN): $(TEST_META_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_SYLVAN_OBJS)
 	@test -n "$(SYLVAN_LIB)" && test -n "$(LACE_LIB)" || \
 	    { echo >&2 "error: libsylvan/liblace not found. Run: make init-sylvan"; exit 1; }
 	$(CC) $(INC_DIRS_SYLVAN) -I $(TEST_DIR) $(CFLAGS) $(SYLVAN_DOUBLES_CFLAGS) \
@@ -722,7 +725,7 @@ test-benchmarks:
 	bash $(TEST_DIR)/test_benchmarks.sh
 	$(TEST_SEM_BIN)
 
-$(TEST_META_BIN): $(TEST_META_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
+$(TEST_META_BIN): $(TEST_META_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_UNIT_OBJS) \
                   $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -738,7 +741,7 @@ test-metamorphic:
 
 # sim_file on invalid input returns an error and leaves the package usable,
 # rather than ending the process (the CLI side of the same errors is test-cli).
-$(TEST_SIMERR_BIN): $(TEST_SIMERR_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
+$(TEST_SIMERR_BIN): $(TEST_SIMERR_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_UNIT_OBJS) \
                     $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) -D_GNU_SOURCE \
@@ -771,7 +774,7 @@ test-sim-errors:
 TEST_HTAB_SRC := $(TEST_DIR)/test_unit_htab.c
 TEST_HTAB_BIN := $(BIN_DIR)/test_unit_htab
 
-$(TEST_HTAB_BIN): $(TEST_HTAB_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
+$(TEST_HTAB_BIN): $(TEST_HTAB_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_UNIT_OBJS) \
                   $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -793,7 +796,7 @@ test-unit-htab:
 TEST_SOFTFLOAT_SRC := $(TEST_DIR)/test_unit_softfloat.c
 TEST_SOFTFLOAT_BIN := $(BIN_DIR)/test_unit_softfloat
 
-$(TEST_SOFTFLOAT_BIN): $(TEST_SOFTFLOAT_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(LEAF_OBJ_double) | $(F128_DEPS)
+$(TEST_SOFTFLOAT_BIN): $(TEST_SOFTFLOAT_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(LEAF_OBJ_double) | $(F128_DEPS)
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) $(BUDDY_DOUBLES_CFLAGS) \
 	    -o $@ $(TEST_SOFTFLOAT_SRC) $(LEAF_OBJ_double) $(CLIBS_DOUBLES)
 
@@ -827,7 +830,7 @@ TEST_GROVER_SRC := $(TEST_DIR)/test_grover_matrix.c
 TEST_GROVER_BIN := $(BIN_DIR)/test_grover_$(FLOAT_SUFFIX)
 TEST_GROVER_GMP_BIN := $(BIN_DIR)/test_grover_gmp
 
-$(TEST_GROVER_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
+$(TEST_GROVER_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_UNIT_OBJS) \
                     $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -864,7 +867,7 @@ TEST_SYLVAN_GMP_OBJS := $(filter-out $(SYLVAN_GMP_OBJ_DIR)/main.o, $(OBJS_SYLVAN
                         $(INTERFACE_OBJ_sylvan_gmp) \
                         $(LEAF_OBJ_sylvan_mpz) $(LEAF_OBJ_sylvan_algebraic)
 
-$(TEST_GROVER_SYLVAN_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_SYLVAN_OBJS)
+$(TEST_GROVER_SYLVAN_BIN): $(TEST_GROVER_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_SYLVAN_OBJS)
 	@test -n "$(SYLVAN_LIB)" && test -n "$(LACE_LIB)" || \
 	    { echo >&2 "error: libsylvan/liblace not found. Run: make init-sylvan"; exit 1; }
 	$(CC) $(INC_DIRS_SYLVAN) -I $(TEST_DIR) $(CFLAGS) $(SYLVAN_DOUBLES_CFLAGS) \
@@ -1006,7 +1009,7 @@ coverage-report:
 	gcovr --root . --filter '$(SRC_DIR)/' --exclude '$(TEST_DIR)/' \
 	      --xml-pretty --output $(COVERAGE_XML) --print-summary
 
-$(TEST_STRESS_DOUBLES_BIN): $(TEST_STRESS_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(TEST_UNIT_OBJS) \
+$(TEST_STRESS_DOUBLES_BIN): $(TEST_STRESS_SRC) $(TEST_HARNESS_H) $(TEST_CONFIG_STAMP) $(F128_LINK_DEPS) $(TEST_UNIT_OBJS) \
                         $(LIB_DIR)/MoToBuddy/build/src/libbuddy.a
 	$(CC) $(INC_DIRS_BUDDY_DOUBLES) -I $(TEST_DIR) $(CFLAGS) \
 	    -DLEAF_BACKEND_DOUBLES -DLEAF_FLOAT_TYPE=$(LEAF_FLOAT_TYPE) \
@@ -1207,27 +1210,46 @@ softfloat-eps-check:
 	+@echo >&2 "error: LEAF_ABS_EPS / LEAF_REL_EPS cannot be overridden in the SoftFloat f128 build (SOFTFLOAT=1): its constants are fixed binary128 bit patterns"; exit 1
 
 # Builds SoftFloat (init-softfloat) where it is missing, or was built from
-# another pin or other options (SOFTFLOAT_BUILT); otherwise does nothing. The
-# lock is for parallel sub-makes (make -j test) that would otherwise both
-# fetch it into the same directory: the second waits, then finds it built.
-# Under make -n it is only printed, not run: a line that names $(MAKE) would
-# run even then, and the dry run would fetch SoftFloat.
+# another pin or other options (SOFTFLOAT_BUILT); otherwise does nothing.
+#
+# The lock is for parallel sub-makes (make -j test) that would otherwise both
+# fetch it into the same directory: the second waits, then finds it built. It
+# holds the owner's PID; a lock whose owner is gone (a build killed with
+# SIGKILL) is taken over, and so is one without a PID after a minute (killed
+# between taking it and writing the PID).
+#
+# The sub-make is named through SOFTFLOAT_INIT, not as $(MAKE) in the recipe:
+# GNU make runs a recipe line that names $(MAKE) even under make -n, and a dry
+# run must neither take the lock nor fetch anything. Under -n this is printed.
+SOFTFLOAT_INIT = $(MAKE) --no-print-directory init-softfloat
+SOFTFLOAT_LOCK = $(SOFTFLOAT_DIR).lock
+# softfloat-lib makes it; without a recipe of its own make would have no rule
+# for it where it is missing. Order-only, so an existing one is not remade.
+$(SOFTFLOAT_LIB): | softfloat-lib ;
+
 .PHONY: softfloat-lib
 softfloat-lib:
 	@softfloat_ok() { [ -f $(SOFTFLOAT_LIB) ] && \
 	      [ "$$(cat $(SOFTFLOAT_STAMP) 2>/dev/null)" = "$(SOFTFLOAT_BUILT)" ]; }; \
 	if ! softfloat_ok; then \
-	    mkdir -p $(LIB_DIR); \
-	    until mkdir $(SOFTFLOAT_DIR).lock 2>/dev/null; do \
-	        [ -n "$$waited" ] || echo "waiting for $(SOFTFLOAT_DIR).lock: another make is" \
-	            "building SoftFloat (if none is, remove that directory)"; \
+	    mkdir -p $(dir $(SOFTFLOAT_DIR)) || exit 1; \
+	    until mkdir $(SOFTFLOAT_LOCK) 2>/dev/null; do \
+	        [ -d $(SOFTFLOAT_LOCK) ] || { echo >&2 "error: cannot create $(SOFTFLOAT_LOCK)"; exit 1; }; \
+	        owner=$$(cat $(SOFTFLOAT_LOCK)/pid 2>/dev/null); \
+	        if { [ -n "$$owner" ] && ! kill -0 "$$owner" 2>/dev/null; } || \
+	           { [ -z "$$owner" ] && [ -n "$$(find $(SOFTFLOAT_LOCK) -maxdepth 0 -mmin +1)" ]; }; then \
+	            echo "removing a stale $(SOFTFLOAT_LOCK) (its make is gone)"; \
+	            rm -rf $(SOFTFLOAT_LOCK); continue; \
+	        fi; \
+	        [ -n "$$waited" ] || echo "waiting for $(SOFTFLOAT_LOCK): make $$owner is building SoftFloat"; \
 	        waited=1; sleep 1; \
 	    done; \
-	    trap 'rmdir $(SOFTFLOAT_DIR).lock' EXIT; trap 'exit 1' INT TERM; \
+	    trap 'rm -rf $(SOFTFLOAT_LOCK)' EXIT; trap 'exit 1' INT TERM; \
+	    echo $$$$ > $(SOFTFLOAT_LOCK)/pid; \
 	    if ! softfloat_ok; then \
 	        echo "SoftFloat $(SOFTFLOAT_COMMIT) is not built in $(SOFTFLOAT_DIR) (or from other" \
 	             "options): building it (make init-softfloat)"; \
-	        $(if $(findstring n,$(firstword -$(MAKEFLAGS))),true,$(MAKE) --no-print-directory init-softfloat) || exit 1; \
+	        $(SOFTFLOAT_INIT) || exit 1; \
 	    fi; \
 	fi
 

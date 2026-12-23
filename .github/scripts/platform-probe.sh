@@ -107,15 +107,42 @@ fi
 # reason. It is part of the f128 build step, whose log then shows it.
 F128="${PROBE}/f128"
 # Where there is no binary128 type (arm64 macOS), CMake puts f128 on Berkeley
-# SoftFloat by itself (MEDUSA_F128_SOFTFLOAT=AUTO); the SoftFloat Linux job
-# forces it (=ON), so the CMake SoftFloat build is tested next to native f128.
-F128_SF=()
-if [ "${SOFTFLOAT_PROBE:-}" = 1 ]; then F128_SF=(-DMEDUSA_F128_SOFTFLOAT=ON); fi
+# SoftFloat by itself (MEDUSA_F128_SOFTFLOAT=AUTO, the default); the summary
+# then says so. The SoftFloat Linux job builds a second tree forced onto it
+# (below), next to this native one.
 build_f128() {
-    configure "${F128}" -DMEDUSA_FLOAT_TYPES=f128 -DMEDUSA_GMP=OFF "${F128_SF[@]}" \
+    configure "${F128}" -DMEDUSA_FLOAT_TYPES=f128 -DMEDUSA_GMP=OFF \
         && build "${F128}" medusa_buddy_doubles_f128
 }
 probe_leaf "${F128}" f128 unit_api_f128 test_unit_api "${F128}/bin/MEDUSA_buddy_doubles_f128" build_f128
+F128_ROUTE=native
+grep -q '^MEDUSA_F128_USES_SOFTFLOAT:INTERNAL=ON$' "${F128}/CMakeCache.txt" 2> /dev/null && F128_ROUTE=SoftFloat
+
+# The SoftFloat Linux job: CMake f128 forced onto SoftFloat (=ON) in a tree of
+# its own - unit suite, Grover, circuits, SoftFloat's own unit test - and its
+# results digit for digit against the native tree above.
+if [ "${SOFTFLOAT_PROBE:-}" = 1 ]; then
+    F128SF="${PROBE}/f128-softfloat"
+    build_cf128() {
+        configure "${F128SF}" -DMEDUSA_FLOAT_TYPES=f128 -DMEDUSA_GMP=OFF -DMEDUSA_F128_SOFTFLOAT=ON \
+            && build "${F128SF}" medusa_buddy_doubles_f128
+    }
+    if step build-cf128 build_cf128; then
+        step unit-cf128 ctest_one "${F128SF}" unit_api_f128 test_unit_api
+        step grover-cf128 ctest_one "${F128SF}" grover_f128 test_grover_f128
+        step circuits-cf128 env MEDUSA_BIN="${F128SF}/bin/MEDUSA_buddy_doubles_f128" bash tests/test_circuits.sh
+        step cmake-softfloat-unit ctest_one "${F128SF}" unit_softfloat test_unit_softfloat
+        if [ "${F128_ROUTE}" = native ] && [ -x "${F128}/bin/MEDUSA_buddy_doubles_f128" ]; then
+            step cmake-softfloat-vs-native bash tests/test_softfloat_vs_native.sh \
+                "${F128SF}/bin/MEDUSA_buddy_doubles_f128" "${F128}/bin/MEDUSA_buddy_doubles_f128"
+        else
+            skip cmake-softfloat-vs-native
+        fi
+    else
+        skip unit-cf128; skip grover-cf128; skip circuits-cf128
+        skip cmake-softfloat-unit; skip cmake-softfloat-vs-native
+    fi
+fi
 
 # f128 links libquadmath only where the leaf header takes that route (no glibc
 # *f128: MEDUSA_F128_QUADMATH_ROUTE); otherwise nothing may link it back. A
@@ -206,10 +233,13 @@ fi
     fi
     echo "| leaf | build | unit | grover | circuits |"
     echo "|---|---|---|---|---|"
-    for s in f32 f64 f80 f128 sf128 gmp; do
+    for s in f32 f64 f80 f128 cf128 sf128 gmp; do
         # SoftFloat f128: only where the probe built it.
         if [ "${s}" = sf128 ] && [[ " ${names[*]} " != *" build-sf128 "* ]]; then continue; fi
+        if [ "${s}" = cf128 ] && [[ " ${names[*]} " != *" build-cf128 "* ]]; then continue; fi
         row="| ${s}"
+        [ "${s}" = f128 ] && [ "${F128_ROUTE}" = SoftFloat ] && row="| f128 (SoftFloat, CMake: no binary128 here)"
+        [ "${s}" = cf128 ] && row="| f128 (SoftFloat, CMake, forced)"
         [ "${s}" = sf128 ] && row="| f128 (SoftFloat, Makefile)"
         # f80 is whatever `long double` is: x87 80-bit extended only on x86.
         [ "${s}" = f80 ] && row+=" (${f80_note})"
@@ -224,7 +254,9 @@ fi
     for i in "${!names[@]}"; do
         [ "${names[$i]}" = no-libquadmath-f128 ] && { echo; echo "f128 binary free of libquadmath: ${results[$i]}"; }
         [ "${names[$i]}" = softfloat-unit ] && { echo; echo "SoftFloat helpers and printing (test-unit-softfloat): ${results[$i]}"; }
-        [ "${names[$i]}" = softfloat-vs-native ] && { echo; echo "SoftFloat f128 = native f128, digit for digit: ${results[$i]}"; }
+        [ "${names[$i]}" = softfloat-vs-native ] && { echo; echo "SoftFloat f128 = native f128, digit for digit (Makefile): ${results[$i]}"; }
+        [ "${names[$i]}" = cmake-softfloat-unit ] && { echo; echo "SoftFloat helpers and printing (CMake unit_softfloat): ${results[$i]}"; }
+        [ "${names[$i]}" = cmake-softfloat-vs-native ] && { echo; echo "SoftFloat f128 = native f128, digit for digit (CMake): ${results[$i]}"; }
     done
     echo
 } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
