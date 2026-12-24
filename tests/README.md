@@ -399,15 +399,15 @@ CUSTOM dedup free are in upstream MoToBuddy (`main`).
 ### Code quality (`.github/workflows/code-quality.yml`)
 
 Four checks, each run on the change *and* on the commit it is based on:
-compiler warnings with `-Wall -Wextra` (GCC: every leaf type and GMP on both
-MoToBuddy and Sylvan, and the C++ gate path; clang: f32/f64/f80 and GMP on
-both, as clang cannot build f128 on `devel` yet), cppcheck
+compiler warnings with `-Wall -Wextra` (GCC and clang: every leaf type and
+GMP on both MoToBuddy and Sylvan, and the C++ gate path; f128 on the native
+binary128 type with GCC, on Berkeley SoftFloat with clang, as on macOS), cppcheck
 (`--enable=warning,portability,performance`, the f128 and GMP builds on both
 backends and the C++ gate path, as `compile_commands.json` of a CMake tree
 lists them; a file cppcheck gives up on fails the check), and shellcheck
 (`-S warning`, every tracked `*.sh`). Findings in third-party code (MoToBuddy,
-Sylvan, Lace, which FetchContent puts in each collector tree's `_deps/` and
-`include/`) are left out. A check
+Sylvan, Lace, SoftFloat, which FetchContent puts in each collector tree's
+`_deps/` and `include/`) are left out. A check
 fails only on findings the change adds; the existing ones are listed in the
 job summary. Findings are compared by file, kind and message, not by line, so
 unrelated edits that move code do not count as new; what is compared is how
@@ -428,7 +428,10 @@ recipe collects on the branch as it is, so merge or rebase the target into the
 branch first; otherwise a finding the target has since fixed shows as new.
 A base without a `CMakeLists.txt` (`main`, until the CMake build reaches it)
 has nothing collected on it: the compiler checks pass there with a notice
-saying nothing was compared. Both sides use the change's script (the base's
+saying nothing was compared. So does a base whose CMake build does not read
+one of the options the change's script sets (CMake ignores an unknown `-D`,
+so that base would build other variants and their findings would all look
+new); on the change itself, either fails the check. Both sides use the change's script (the base's
 may differ, or predate it), and
 each side builds its own trees, so a change to a pinned dependency is compared
 against the base's own pin. Each check is then compared on its own.

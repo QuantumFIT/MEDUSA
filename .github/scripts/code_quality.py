@@ -49,15 +49,15 @@ BUILD_ROOT = os.path.join("build", "code-quality")
 # The variants each tree builds (MEDUSA's CMake options). Every leaf type
 # compiles the shared sources with different macros, so all of them are built,
 # on both backends: MoToBuddy and Sylvan (interface_sylvan.c, sylvan_compat/),
-# and the C++ gate path (gates.c compiled as C++, and sim_mosf.cpp). clang has
-# no __float128 support on devel yet (no libquadmath), and the C++ gates need
-# GCC's -fext-numeric-literals, so clang builds the rest. The test harnesses
-# are not built.
+# and the C++ gate path (gates.c compiled as C++, and sim_mosf.cpp). f128 is
+# built on both routes: GCC's tree on the native binary128 type, clang's on
+# Berkeley SoftFloat (MEDUSA_F128_SOFTFLOAT=ON), the route macOS takes, with
+# clang as there. The test harnesses are not built.
 WARNING_TREES = {
     "gcc": {"MEDUSA_FLOAT_TYPES": "f32;f64;f80;f128", "MEDUSA_GMP": "ON",
-            "MEDUSA_CXX_GATES": "ON", "MEDUSA_SYLVAN": "ON"},
-    "clang": {"MEDUSA_FLOAT_TYPES": "f32;f64;f80", "MEDUSA_GMP": "ON",
-              "MEDUSA_CXX_GATES": "OFF", "MEDUSA_SYLVAN": "ON"},
+            "MEDUSA_CXX_GATES": "ON", "MEDUSA_SYLVAN": "ON", "MEDUSA_F128_SOFTFLOAT": "OFF"},
+    "clang": {"MEDUSA_FLOAT_TYPES": "f32;f64;f80;f128", "MEDUSA_GMP": "ON",
+              "MEDUSA_CXX_GATES": "ON", "MEDUSA_SYLVAN": "ON", "MEDUSA_F128_SOFTFLOAT": "ON"},
 }
 
 # The tree whose compile commands cppcheck replays: one float type and GMP,
@@ -67,7 +67,7 @@ WARNING_TREES = {
 # dependencies generate (nlohmann/json, lace.h) exist once CMake has run.
 # Units that two variants compile alike are analysed once.
 CPPCHECK_TREE = {"MEDUSA_FLOAT_TYPES": "f128", "MEDUSA_GMP": "ON",
-                 "MEDUSA_CXX_GATES": "ON", "MEDUSA_SYLVAN": "ON"}
+                 "MEDUSA_CXX_GATES": "ON", "MEDUSA_SYLVAN": "ON", "MEDUSA_F128_SOFTFLOAT": "OFF"}
 
 # Where the findings of third-party code land, as paths norm_path returns:
 # MoToBuddy, Sylvan and Lace, and the headers they bundle (nlohmann/json),
@@ -80,11 +80,22 @@ THIRD_PARTY = re.compile(r"^(lib/|build/code-quality/[^/]+/(_deps|include)/)")
 CXX_SOURCES = (".cpp", ".cc", ".cxx")
 CXX_DRIVERS = ("g++", "c++", "clang++")
 
-# What a compiler collector writes, instead of findings, on a checkout without
-# a CMake build: a base from before the CMake migration (main, until devel is
-# merged into it; a branch cut before it). compare() then has nothing to compare
-# against, and says so instead of failing.
-NOT_COLLECTED = "# not collected: no CMakeLists.txt in this checkout\n"
+# What a compiler collector writes, instead of findings, on a checkout it
+# cannot collect on as asked, with the reason after the prefix. compare() then
+# has nothing to compare against: for the base it says so and passes, for the
+# change itself it fails.
+#  - No CMake build: a base from before the CMake migration (main, until devel
+#    is merged into it; a branch cut before it).
+#  - A tree option (-D) the checkout's CMake build does not read: a base from
+#    before the option was added. CMake ignores an unknown -D (with a warning
+#    only), so that base would build a different set of variants, and the
+#    findings of the ones it lacks would all look new.
+NOT_COLLECTED_PREFIX = "# not collected: "
+NOT_COLLECTED = NOT_COLLECTED_PREFIX + "no CMakeLists.txt in this checkout\n"
+
+# How CMake lists the -D variables the project never read, after configuring:
+# the header, a blank line, then one indented name per line.
+CMAKE_UNUSED = "Manually-specified variables were not used by the project:"
 
 # cppcheck reports these when it gave up on a file (or never got past its
 # preprocessing), and still exits 0. The file is then not analysed at all, so
@@ -150,10 +161,31 @@ def run(cmd, check=False, **kw):
     return subprocess.run(cmd, check=check, **kw)  # nosec B603 # nosemgrep
 
 
-def configure(name, options, compiler="gcc", flags=""):
+def unused_options(cmake_output):
+    """The -D variables CMake reports it never read, from its configure output."""
+    lines = cmake_output.splitlines()
+    names = []
+    for i, line in enumerate(lines):
+        if line.strip() == CMAKE_UNUSED:
+            for name in lines[i + 1:]:
+                if not name.strip():
+                    if names:
+                        break
+                    continue
+                if not name.startswith(" "):
+                    break
+                names.append(name.strip())
+    return names
+
+
+def configure(name, options, out, compiler="gcc", flags=""):
     """Configures a fresh CMake tree BUILD_ROOT/name with the given MEDUSA
     options and returns its path. Fresh, so that every unit compiles (and
-    warns) again, whatever an earlier collection left there."""
+    warns) again, whatever an earlier collection left there.
+
+    If this checkout's CMake build does not read one of the MEDUSA options,
+    the tree is not what was asked for: writes the reason to out (see
+    NOT_COLLECTED_PREFIX) and returns None."""
     cc, cxx = ("gcc", "g++") if compiler == "gcc" else ("clang", "clang++")
     tree = os.path.join(BUILD_ROOT, name)
     # A tree that could not be removed would let make reuse its objects without
@@ -173,6 +205,12 @@ def configure(name, options, compiler="gcc", flags=""):
     if res.returncode != 0:
         print(res.stdout[-4000:])
         sys.exit(f"cmake could not configure {tree} ({res.returncode})")
+    unknown = [o for o in unused_options(res.stdout) if o.startswith("MEDUSA_")]
+    if unknown:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(f"{NOT_COLLECTED_PREFIX}its CMake build has no option {', '.join(unknown)}\n")
+        print(f"{os.getcwd()}: CMake does not read {', '.join(unknown)}: not collected -> {out}")
+        return None
     return tree
 
 
@@ -191,7 +229,9 @@ def collect_warnings(compiler, out):
     if no_cmake_build(out):
         return
     findings = []
-    tree = configure(f"warnings-{compiler}", WARNING_TREES[compiler], compiler, WARN_FLAGS)
+    tree = configure(f"warnings-{compiler}", WARNING_TREES[compiler], out, compiler, WARN_FLAGS)
+    if tree is None:
+        return
     # -k: report every unit's warnings, not just those built before a failure
     # (which fails the collection anyway, below). --output-sync keeps each
     # unit's output in one piece: with -j, interleaved diagnostics turn into
@@ -286,7 +326,9 @@ def collect_cppcheck(out):
         open(os.path.join(stubs, "quadmath.h"), "w", encoding="utf-8").close()
         jobs = []                                   # (src, lang, cppcheck command)
         seen = set()
-        tree = configure("cppcheck", CPPCHECK_TREE)
+        tree = configure("cppcheck", CPPCHECK_TREE, out)
+        if tree is None:
+            return
         units = compile_commands(tree)
         if not units:
             sys.exit(f"no compile commands found in {tree}")
@@ -384,14 +426,22 @@ def base_revision(event, pr_base, before):
     return "devel"
 
 
+def not_collected(path):
+    """Why the collector did not collect (see NOT_COLLECTED_PREFIX), or None."""
+    with open(path, encoding="utf-8") as f:
+        first = f.readline()
+    if first.startswith(NOT_COLLECTED_PREFIX):
+        return first[len(NOT_COLLECTED_PREFIX):].strip()
+    return None
+
+
 def read(path):
-    """{(file, kind, message): occurrences}, or None if the collector found
-    no CMake build to collect on (NOT_COLLECTED)."""
+    """{(file, kind, message): occurrences}, or None if the collector did not
+    collect (NOT_COLLECTED_PREFIX)."""
+    if not_collected(path) is not None:
+        return None
     counts = {}
     with open(path, encoding="utf-8") as f:
-        if f.read(len(NOT_COLLECTED)) == NOT_COLLECTED:
-            return None
-        f.seek(0)
         for line in f:
             if line.strip():
                 *key, n = line.rstrip("\n").split("\t")
@@ -415,22 +465,24 @@ def report(text):
 def compare(name, base_path, head_path):
     base, head = read(base_path), read(head_path)
     if head is None:
-        report(f"### {name}\n\nThis change has no CMakeLists.txt, so nothing was collected on it.")
-        print(f"::error title={name}: not collected::this change has no CMake build")
+        why = not_collected(head_path)
+        report(f"### {name}\n\nNothing was collected on this change: {why}.")
+        print(f"::error title={name}: not collected::this change: {why}")
         return 1
     if base is None:
         # Nothing to tell new findings from existing ones: the check passes,
         # and says why, with what this change has.
+        why = not_collected(base_path)
         lines = [f"### {name}", "",
-                 ("The base has no CMakeLists.txt (it predates the CMake build), so "
-                  "nothing was collected on it and nothing is compared."), "",
+                 (f"Nothing was collected on the base ({why}: it predates what this "
+                  "check builds), so nothing is compared."), "",
                  f"This change: {sum(head.values())} finding(s).", ""]
         if head:
             lines += ["<details><summary>All findings in this change</summary>", "", "```"]
             lines += show(sorted(head.items()))
             lines += ["```", "</details>", ""]
         report("\n".join(lines))
-        print(f"::notice title={name}: not compared::the base has no CMake build")
+        print(f"::notice title={name}: not compared::the base: {why}")
         return 0
     # More occurrences than on the base are new, fewer are fixed.
     new = sorted((k, n - base.get(k, 0)) for k, n in head.items() if n > base.get(k, 0))
