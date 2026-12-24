@@ -584,6 +584,35 @@ static void test_motobuddy_freepimpl_frees_unused_pimpl(void) {
     freePackage();
 }
 
+/* leaks_leaf_cache runs this binary under valgrind with the list on, but the
+ * list is also released at exit, so valgrind alone would not notice freePackage
+ * leaving it full. Check that here: the list fills during a run and freePackage
+ * empties it. */
+static void test_free_package_releases_leaf_cache(void) {
+    TEST_SECTION("freePackage empties the leaf free list");
+
+    if (!leafCacheActive()) {
+        printf("  (leaf free list off in this build or run: skipped)\n");
+        return;
+    }
+    setup_pkg();
+
+    qBDD t = qBDD_maketerminal(qBDD_classicLType(), heap_leaf(1.0, 0.0));
+    medusa_mem_note_pimpl_alloc();
+    qBDD_protect(t);
+    for (int i = 0; i < 16; i++) {
+        /* each equal-result apply frees its clone onto the list */
+        (void)binary_apply(t, qBDD_false(), addLeaf);
+    }
+    TEST_ASSERT_MSG(leafCacheCount() > 0,
+        "equal-result applies should have put blocks on the free list");
+    qBDD_unprotect(t);
+
+    freePackage();
+    TEST_ASSERT_MSG(leafCacheCount() == 0,
+        "freePackage left blocks on the leaf free list");
+}
+
 static void test_maketerminal_dedup_frees_via_freepimpl(void) {
     TEST_SECTION("maketerminal dedup calls freePimpl on unused value");
 
@@ -1387,6 +1416,7 @@ int main(void) {
     test_leaf_add_does_not_alias();
     test_freepimpl_registered_with_motobuddy();
     test_motobuddy_freepimpl_frees_unused_pimpl();
+    test_free_package_releases_leaf_cache();
     test_maketerminal_dedup_frees_via_freepimpl();
     test_cancel_apply_no_pimpl_leak();
     test_freepimpl_contract();

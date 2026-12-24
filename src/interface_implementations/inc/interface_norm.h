@@ -34,6 +34,12 @@ void clearInvSqrtCoeffNormal();
  *  backends' freePackage call it once the terminals are gone (after bdd_done /
  *  sylvan_quit); it also runs at exit. */
 void leafCacheRelease(void);
+/** For tests: the number of blocks on that list, and whether the list is on
+ *  for this run (it is off on Sylvan, under ASan, with -DMEDUSA_NO_LEAF_CACHE
+ *  and with MEDUSA_NO_LEAF_CACHE set in the environment). Both are 0 for a
+ *  leaf without a list. */
+size_t leafCacheCount(void);
+int leafCacheActive(void);
 
 /**
  * @brief Resets and frees the symbolic inverse square root coefficient.

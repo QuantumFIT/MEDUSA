@@ -114,6 +114,23 @@ static void pimpl_cache_init(void) {
 }
 #endif
 
+size_t leafCacheCount(void) {
+#ifdef LEAF_CACHE
+    return g_pimpl_free_count;
+#else
+    return 0;
+#endif
+}
+
+int leafCacheActive(void) {
+#ifdef LEAF_CACHE
+    if (g_pimpl_cache_on < 0) pimpl_cache_init();
+    return g_pimpl_cache_on > 0;
+#else
+    return 0;
+#endif
+}
+
 static inline LEAF_TYPE_IMPL *pimpl_get(void) {
 #ifdef LEAF_CACHE
     if (g_pimpl_cache_on < 0) pimpl_cache_init();

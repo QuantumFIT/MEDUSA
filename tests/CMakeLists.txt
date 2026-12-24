@@ -279,7 +279,10 @@ if(TARGET test_unit_api)
   medusa_workdir(dir leaks_leaf_cache)
   add_test(NAME leaks_leaf_cache COMMAND ${VG} $<TARGET_FILE:test_unit_api> WORKING_DIRECTORY ${dir})
   medusa_timeout(_t 3600)
-  set_tests_properties(leaks_leaf_cache PROPERTIES LABELS memory TIMEOUT ${_t})
+  # Explicitly on: an exported MEDUSA_NO_LEAF_CACHE=1 would otherwise turn the
+  # list off and leave this test checking nothing it is meant to.
+  set_tests_properties(leaks_leaf_cache PROPERTIES LABELS memory TIMEOUT ${_t}
+    ENVIRONMENT MEDUSA_NO_LEAF_CACHE=0)
 else()
   medusa_disabled_test(leaks_leaf_cache memory)
 endif()
