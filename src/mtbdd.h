@@ -37,7 +37,13 @@ typedef leaf_scalar_t prob_t;
  * measure_all has always taken it: natively the product itself is in double
  * too (for f32 the result is rounded once, on assignment, not first the root
  * and then the product); on SoftFloat the root is converted exactly to
- * binary128 and multiplied there, as the native f128 build does. */
+ * binary128 and multiplied there, as the native f128 build does.
+ *
+ * PROB_D_LT(d, p) is the double d < p, compared in the wider of double and
+ * prob_t: never by converting d to an f32 prob_t, which rounds every d above
+ * 1 - 2^-25 to 1 (a sample drawn that high then loses to p = 1). On SoftFloat
+ * binary128 holds every double exactly; natively the usual arithmetic
+ * conversions already compare in the wider type. */
 #ifdef LEAF_SCALAR_IS_SOFT
 #define PROB_ZERO           LEAF_ZERO
 #define PROB_ONE            LEAF_ONE
@@ -52,6 +58,7 @@ typedef leaf_scalar_t prob_t;
 #define PROB_FROM_D(d)      leaf_s_from_d(d)
 #define PROB_TO_D(p)        leaf_s_to_d(p)
 #define PROB_MUL_SQRT_D(a, p) f128_mul((a), leaf_s_from_d(sqrt(leaf_s_to_d(p))))
+#define PROB_D_LT(d, p)     (!f128_le((p), leaf_s_from_d(d)))
 #else
 #define PROB_ZERO           ((prob_t)0)
 #define PROB_ONE            ((prob_t)1)
@@ -66,6 +73,7 @@ typedef leaf_scalar_t prob_t;
 #define PROB_FROM_D(d)      ((prob_t)(d))
 #define PROB_TO_D(p)        ((double)(p))
 #define PROB_MUL_SQRT_D(a, p) ((a) * sqrt((double)(p)))
+#define PROB_D_LT(d, p)     ((d) < (p))
 #endif
 
 // ==========================================
