@@ -18,7 +18,9 @@ here, without the tools it drives: `run` - the only place it starts a process
   each unit once, in its own language, the units in parallel but read in a
   fixed order; third-party code is left out of every check;
 - what is built: both BDD packages (MoToBuddy and Sylvan), every leaf type,
-  the C++ gate path, with options CMakeLists.txt defines;
+  f128 on both routes (native, SoftFloat), the C++ gate path, with options
+  CMakeLists.txt defines; a checkout whose CMake does not read one of them
+  (a base from before it) is not collected, rather than built differently;
 - the base a change is compared against, for each event.
 
 Run from the repository root: python3 -m unittest -v tests/test_code_quality.py
@@ -244,7 +246,15 @@ class Compare(InTempDir):
             f.write(cq.NOT_COLLECTED)
         rc, out = self.run_compare()
         self.assertEqual(rc, 1)
-        self.assertIn("::error title=gcc: not collected::", out)
+        self.assertIn("::error title=gcc: not collected::this change: no CMakeLists.txt", out)
+
+    def test_reason_reaches_the_report(self):
+        self.files([], [("a.c", "-Wx", "m")])
+        with open("base.txt", "w", encoding="utf-8") as f:
+            f.write(cq.NOT_COLLECTED_PREFIX + "its CMake build has no option MEDUSA_X\n")
+        rc, out = self.run_compare()
+        self.assertEqual(rc, 0)
+        self.assertIn("::notice title=gcc: not compared::the base: its CMake build has no option MEDUSA_X", out)
 
     def test_nothing_on_either_side(self):
         self.files([], [])
@@ -340,6 +350,33 @@ class Collectors(InTempDir):
                 self.collect(fn, fake, *args)
                 self.assertEqual(fake.calls, [])
                 self.assertIsNone(cq.read("w.txt"))
+
+    def test_unused_options_parsed(self):
+        out = ("-- Generating done\nCMake Warning:\n  " + cq.CMAKE_UNUSED + "\n\n"
+               "    MEDUSA_F128_SOFTFLOAT\n    MEDUSA_X\n\n\n-- Build files have been written\n")
+        # CMake indents the header by two spaces and the names by four
+        self.assertEqual(cq.unused_options(out), ["MEDUSA_F128_SOFTFLOAT", "MEDUSA_X"])
+        self.assertEqual(cq.unused_options("-- Generating done\n"), [])
+
+    def test_option_the_checkout_lacks_is_not_collected(self):
+        # a base from before an option: CMake ignores the -D, so the tree
+        # would be a different build; marked instead, nothing built
+        unused = done(0, "CMake Warning:\n  " + cq.CMAKE_UNUSED + "\n\n    MEDUSA_F128_SOFTFLOAT\n\n")
+        for fn, args in ((cq.collect_warnings, ("clang", "w.txt")), (cq.collect_cppcheck, ("w.txt",))):
+            with self.subTest(fn.__name__):
+                fake = FakeRun([(CONFIGURE, unused)])
+                self.collect(fn, fake, *args)
+                self.assertEqual(len(fake.calls), 1)        # configured, not built
+                self.assertIsNone(cq.read("w.txt"))
+                self.assertEqual(cq.not_collected("w.txt"),
+                                 "its CMake build has no option MEDUSA_F128_SOFTFLOAT")
+
+    def test_unused_non_medusa_variable_is_collected(self):
+        # CMake's own (a toolchain variable a generator ignores) do not matter
+        unused = done(0, "CMake Warning:\n  " + cq.CMAKE_UNUSED + "\n\n    CMAKE_CXX_COMPILER\n\n")
+        fake = FakeRun([(CONFIGURE, unused), (BUILD, GOOD_BUILD)])
+        self.collect(cq.collect_warnings, fake, "gcc", "w.txt")
+        self.assertIsNotNone(cq.read("w.txt"))
 
     def test_warnings_failed_configure(self):
         fake = FakeRun([(CONFIGURE, done(1, "CMake Error: f128 needs libquadmath\n")), (BUILD, GOOD_BUILD)])
@@ -613,9 +650,15 @@ class WhatIsChecked(unittest.TestCase):
                          {"f32", "f64", "f80", "f128"})
         self.assertEqual(cq.WARNING_TREES["gcc"]["MEDUSA_CXX_GATES"], "ON")
 
-    def test_clang_skips_only_f128(self):
+    def test_clang_builds_every_float_type_and_the_cxx_gates(self):
         self.assertEqual(set(cq.WARNING_TREES["clang"]["MEDUSA_FLOAT_TYPES"].split(";")),
-                         {"f32", "f64", "f80"})
+                         {"f32", "f64", "f80", "f128"})
+        self.assertEqual(cq.WARNING_TREES["clang"]["MEDUSA_CXX_GATES"], "ON")
+
+    def test_f128_on_both_routes(self):
+        # native binary128 with GCC; SoftFloat (macOS's route) with clang
+        self.assertEqual(cq.WARNING_TREES["gcc"]["MEDUSA_F128_SOFTFLOAT"], "OFF")
+        self.assertEqual(cq.WARNING_TREES["clang"]["MEDUSA_F128_SOFTFLOAT"], "ON")
 
     def test_cppcheck_covers_a_float_type_and_the_cxx_gates(self):
         self.assertEqual(cq.CPPCHECK_TREE["MEDUSA_FLOAT_TYPES"], "f128")
