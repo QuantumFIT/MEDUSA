@@ -7,6 +7,7 @@
 #if defined(LEAF_BACKEND_DOUBLES) || defined(LEAF_BACKEND_MPFR)
 
 #include "leaf_primitive_double.h"
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -89,7 +90,7 @@ void norm_track_record(const char *gate_name, qBDD circ, int n) {
     char buf_total[64], buf_dev[64];
     to_str_generic(total_primitive, buf_total, sizeof(buf_total));
     to_str_generic(dev_primitive, buf_dev, sizeof(buf_dev));
-    fprintf(s_csv, "%lu;%s;%s;%s;%d\n",
+    fprintf(s_csv, "%" PRIu64 ";%s;%s;%s;%d\n",
             s_gate_idx++,
             gate_name,
             buf_total,
