@@ -55,7 +55,7 @@ static double basis_prob(qBDD t, const char *bits)
         uint32_t v = (uint32_t)qBDD_getVar(t);
         t = (bits[v] == '1') ? qBDD_getHigh(t) : qBDD_getLow(t);
     }
-    return qBDD_isFalse(t) ? 0.0 : (double)qBDD_calculateProb(t);
+    return qBDD_isFalse(t) ? 0.0 : PROB_TO_D(qBDD_calculateProb(t));
 }
 
 static FILE *qasm_stream(const char *text)
