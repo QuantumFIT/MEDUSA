@@ -11,6 +11,11 @@
 #                    as Apple clang does, still builds - without the flag and
 #                    without the warning meant for GCC
 #   fat-lto-warning  GCC whose test compile fails gets the warning, once
+#   cxx-literals-clang  USE_CXX=1 with a C++ compiler that rejects
+#                    -fext-numeric-literals, as clang does: no C++ compile
+#                    command passes it
+#   cxx-literals-gcc USE_CXX=1 with g++: every C++ compile command passes it
+#                    (the q suffix of __float128 literals in strict C++17)
 #   f128-no-quadmath-link with glibc, the f128 links do not pass -lquadmath
 #   softfloat-off    SOFTFLOAT=0: the f128 commands carry neither
 #                    -DLEAF_F128_SOFTFLOAT nor softfloat.a
@@ -139,6 +144,53 @@ if [[ "${GNU_GCC}" -eq 1 ]]; then
     fi
 else
     skip "fat-lto-warning" "gcc is not GNU GCC"
+fi
+
+# USE_CXX=1: -fext-numeric-literals only for a C++ compiler that accepts it.
+# GCC needs it for the q suffix of __float128 literals in strict C++17; clang
+# rejects it as an unknown argument (Apple clang's builds failed on it). The
+# stand-in is g++ underneath, rejecting the flag with clang's message.
+cxx_literal_cmds() {
+    dry_run "$1" buddy_doubles_f64 USE_CXX=1 CXX="$2"
+    # The C++ compiles: the gates (-x c++) and sim_mosf.cpp.
+    grep -E -- ' -x c\+\+ | -c src/sim_mosf\.cpp' "$1.cc" > "$1.cxx" || true
+}
+if command -v g++ > /dev/null 2>&1; then
+    CLANG_CXX="${WORKDIR}/clang-cxx"
+    cat > "${CLANG_CXX}" <<'SH'
+#!/bin/sh
+for a in "$@"; do
+    if [ "$a" = -fext-numeric-literals ]; then
+        echo "clang++: error: unknown argument: '-fext-numeric-literals'" >&2
+        exit 1
+    fi
+done
+exec g++ "$@"
+SH
+    chmod +x "${CLANG_CXX}"
+    cxx_literal_cmds "${WORKDIR}/cxx-clang" "${CLANG_CXX}"
+    n=$(wc -l < "${WORKDIR}/cxx-clang.cxx")
+    with=$(grep -c -- '-fext-numeric-literals' "${WORKDIR}/cxx-clang.cxx" || true)
+    if [[ "${n}" -gt 0 && "${with}" -eq 0 ]]; then
+        pass "cxx-literals-clang"
+    else
+        fail "cxx-literals-clang" "${with} of ${n} C++ compile commands pass -fext-numeric-literals"
+    fi
+    if g++ -x c++ -std=c++17 -fext-numeric-literals -fsyntax-only - < /dev/null > /dev/null 2>&1; then
+        cxx_literal_cmds "${WORKDIR}/cxx-gcc" g++
+        n=$(wc -l < "${WORKDIR}/cxx-gcc.cxx")
+        with=$(grep -c -- '-fext-numeric-literals' "${WORKDIR}/cxx-gcc.cxx" || true)
+        if [[ "${n}" -gt 0 && "${with}" -eq "${n}" ]]; then
+            pass "cxx-literals-gcc"
+        else
+            fail "cxx-literals-gcc" "${with} of ${n} C++ compile commands pass -fext-numeric-literals"
+        fi
+    else
+        skip "cxx-literals-gcc" "g++ is not GNU g++"
+    fi
+else
+    skip "cxx-literals-clang" "no g++ to stand in for clang++"
+    skip "cxx-literals-gcc" "no g++"
 fi
 
 # The Makefile links libquadmath only where the leaf header falls back to it.
