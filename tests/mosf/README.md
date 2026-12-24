@@ -31,7 +31,9 @@ Gate spellings used below:
   Z on level L   traverse_to L, action neg, action_on R
   S on level L   traverse_to L, action i_mul, action_on R
   P(t) on L      traverse_to L, action phase_mul with "phase": t (a number, in
-                 radians), action_on R. 0, +-pi/2 and +-pi take fast paths;
-                 any other phase multiplies by cos/sin computed in double, so
+                 radians), action_on R. A phase within 1e-12 of 0, +-pi/2 or
+                 +-pi takes that angle's fast path and is applied as exactly
+                 that angle (so 1e-13 is the identity); any other phase
+                 multiplies by cos/sin computed in double, so
                  on f128 the `xp*quarter` fixtures match T/Tdg only to double
                  precision and are compared within a relative 1e-15.
