@@ -94,19 +94,19 @@ prob_t interface_prob_sum(qBDD t, uint32_t xt, char* curr_state, int n) {
     // recursion
     if (var_a == xt || curr_state[var_a] == '1') {
         res = interface_prob_sum(high, xt, curr_state, n);
-        res = PROB_MUL(res, PROB_FROM_I(skip_high));
+        res = PROB_MUL(res, PROB_FROM_D(skip_high));
     }
     else if (curr_state[var_a] == '0') {
         res = interface_prob_sum(low, xt, curr_state, n);
-        res = PROB_MUL(res, PROB_FROM_I(skip_low));
+        res = PROB_MUL(res, PROB_FROM_D(skip_low));
     }
     else {
         
         prob_t res_low = interface_prob_sum(low, xt, curr_state, n);
-        res_low = PROB_MUL(res_low, PROB_FROM_I(skip_low));
+        res_low = PROB_MUL(res_low, PROB_FROM_D(skip_low));
 
         prob_t res_high = interface_prob_sum(high, xt, curr_state, n);
-        res_high = PROB_MUL(res_high, PROB_FROM_I(skip_high));
+        res_high = PROB_MUL(res_high, PROB_FROM_D(skip_high));
 
         res = PROB_ADD(res_low, res_high);
     }
