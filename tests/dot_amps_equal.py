@@ -88,7 +88,17 @@ def main():
         print(__doc__, file=sys.stderr)
         return 2
     a_path, b_path, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    rel_tol = float(sys.argv[4]) if len(sys.argv) == 5 else None
+    rel_tol = None
+    if len(sys.argv) == 5:
+        try:
+            rel_tol = float(sys.argv[4])
+        except ValueError:
+            rel_tol = -1.0
+        # Not "not rel_tol >= 0", which would let a NaN through.
+        if not 0 <= rel_tol < 1:
+            print(f"  REL_TOL must be a number in [0, 1), not {sys.argv[4]!r}",
+                  file=sys.stderr)
+            return 2
 
     # An empty or rootless dot means the run that should have produced it
     # failed. Comparing it silently would report a difference at every basis

@@ -108,7 +108,7 @@ compare_to_qasm() {
     fi
 
     if python3 "${ROOT}/tests/dot_amps_equal.py" \
-           "${WORKDIR}/${name}.mosf.dot" "${WORKDIR}/${name}.qasm.dot" "${nq}" ${rel_tol}; then
+           "${WORKDIR}/${name}.mosf.dot" "${WORKDIR}/${name}.qasm.dot" "${nq}" ${rel_tol:+"${rel_tol}"}; then
         echo "OK   ${label}"
         summary_record "${label}" 0
     else
