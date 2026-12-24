@@ -987,6 +987,8 @@ void clearInvSqrtCoeffSymb() {
 /* The double leaves keep a free list of value blocks (#18); this leaf has none
  * yet (its allocation churn is #37). */
 void leafCacheRelease(void) {}
+size_t leafCacheCount(void) { return 0; }
+int leafCacheActive(void) { return 0; }
 
 void clearInvSqrtCoeffNormal() {
     if (!g_sqrt_coeff_normal_live) return;
