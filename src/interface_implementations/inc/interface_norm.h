@@ -1,6 +1,8 @@
 #ifndef INTERFACE_NORM_H
 #define INTERFACE_NORM_H
 
+#include <stddef.h>   /* size_t (leafCacheCount) */
+
 #ifdef __cplusplus
 #include <gmp.h>
 extern "C" {
