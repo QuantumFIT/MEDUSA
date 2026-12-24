@@ -273,6 +273,49 @@ static void test_measure_wide_register(void)
     free_samples(&s);
 }
 
+/* 70 qubits, all in H: the diagram is one terminal, so measuring a qubit skips
+ * the 69 others, a factor of 2^69 - past int64_t. On SoftFloat it was
+ * converted through int64_t (PROB_FROM_I), which made the probability
+ * garbage and measure_all abort on its range assert; natively the factor was
+ * a double all along. f128 only: the amplitudes are 2^-35, which the f32 and
+ * f64 leaves snap to zero (below their LEAF_ABS_EPS), so there is no state
+ * left to measure. */
+static void test_measure_skips_past_64(void)
+{
+#if LEAF_FLOAT_TYPE == LEAF_TYPE_QUAD
+    TEST_SECTION("measure: 2^69 skipped paths (70 qubits in H)");
+    enum { W = 70 };
+    char qasm[64 + W * 32];
+    int len = snprintf(qasm, sizeof(qasm), HDR "bit[%d] c;\nqubit[%d] q;\n", W, W);
+    for (int i = 0; i < W; i++)
+        len += snprintf(qasm + len, sizeof(qasm) - (size_t)len, "h q[%d];\n", i);
+    snprintf(qasm + len, sizeof(qasm) - (size_t)len,
+             "c[0] = measure q[0];\nc[%d] = measure q[%d];\n", W - 1, W - 1);
+
+    qBDD circ;
+    sim_info_t info;
+    init_sim_info(&info);
+    TEST_ASSERT(sim_string(qasm, &circ, &CLASSIC, &info) == SIM_OK);
+    char state[W + 1];
+    memset(state, NOT_MEASURED_CHAR, W);
+    state[W] = '\0';
+    for (int xt = 0; xt < W; xt += W - 1)
+        TEST_ASSERT_NEAR_MSG(PROB_TO_D(measure(&circ, (uint32_t)xt, state, W)), 0.5, 1e-12,
+                             xt ? "q[69]" : "q[0]");
+    deleteCircuit(&circ);
+    free_sim_info(&info);
+
+    sim_samples_t s;
+    int nq;
+    TEST_ASSERT(sample(qasm, 64, 3, &s, &nq));
+    unsigned long total = 0;
+    for (size_t k = 0; k < s.n; k++)
+        total += s.v[k].count;
+    TEST_ASSERT(nq == W && total == 64 && s.n >= 2);
+    free_samples(&s);
+#endif
+}
+
 /* Seed 63433462's first draw is 0.99999998926..., which f32 rounds to 1.0f.
  * Compared as a prob_t, it was not below the probability 1 of q[0], so the
  * qubit was sampled as 0 (and the assert that this cannot happen fired). */
@@ -413,7 +456,7 @@ static void test_measure_exact(void)
                     if (ok)
                         exact += basis_prob(circ, bits);
                 }
-                double got = (double)measure(&circ, (uint32_t)xt, state, n);
+                double got = PROB_TO_D(measure(&circ, (uint32_t)xt, state, n));
                 checked++;
                 if (got > exact + tol || got < exact - tol) {
                     if (bad++ < 5)
@@ -486,6 +529,7 @@ int main(void)
     test_measure_seed();
     test_measure_one_qubit();
     test_measure_wide_register();
+    test_measure_skips_past_64();
     test_measure_draw_near_one();
     test_measure_exact();
     test_measure_subsets();
