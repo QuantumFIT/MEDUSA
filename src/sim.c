@@ -987,16 +987,23 @@ void measure_all(unsigned long samples, FILE *output, qBDD circ, int n, int *bit
     prob_t random;
     prob_t p_qt_is_one;
     prob_t norm_coef;
-    char curr_state[n+1];
-    curr_state[n] = '\0';
+    // Outcomes by qubit, which measure() conditions on, and by classical bit,
+    // which is what is printed: `measure q[0] -> c[1]` puts them apart (#91).
+    char q_state[n+1];
+    char c_state[n+1];
+    q_state[n] = '\0';
+    c_state[n] = '\0';
     int curr_ct;
 
-    htab_t *state_table = htab_init(n*n*n-1);
-    
+    // At most one entry per sample; the table grows as needed (#91: it was
+    // n^3 - 1 buckets, 0 for one qubit).
+    htab_t *state_table = htab_init(samples < 1024 ? (samples ? samples : 1) : 1024);
+
     for (unsigned long i=0; i < samples; i++) {
         norm_coef = PROB_ONE;
         for (int j=0; j < n; j++) {
-            curr_state[j] = NOT_MEASURED_CHAR;
+            q_state[j] = NOT_MEASURED_CHAR;
+            c_state[j] = NOT_MEASURED_CHAR;
         }
 
         for (int j=0; j < n; j++) {
@@ -1005,25 +1012,30 @@ void measure_all(unsigned long samples, FILE *output, qBDD circ, int n, int *bit
                 continue;
             }
 
-            p_qt_is_one = PROB_MUL(PROB_MUL(measure(&circ, j, curr_state, n), norm_coef), norm_coef);
+            p_qt_is_one = PROB_MUL(PROB_MUL(measure(&circ, j, q_state, n), norm_coef), norm_coef);
             assert(PROB_LE(p_qt_is_one, PROB_FROM_D(1 + EPSILON))
                    && PROB_LE(PROB_FROM_D(0 - EPSILON), p_qt_is_one));
             // round
             if (PROB_LE(PROB_ONE, p_qt_is_one)) p_qt_is_one = PROB_ONE;
             else if (PROB_LE(p_qt_is_one, PROB_ZERO)) p_qt_is_one = PROB_ZERO;
-            random = PROB_FROM_D((double)rand() / RAND_MAX);
+            // In (0, 1]: an outcome of probability 0 is never taken, one of
+            // probability 1 always (with [0, 1], rand() == 0 took a 0 one, #91).
+            random = PROB_FROM_D(((double)rand() + 1.0) / ((double)RAND_MAX + 1.0));
+            char outcome;
             if (PROB_LE(random, p_qt_is_one)) {
-                curr_state[curr_ct] = '1';
+                outcome = '1';
                 assert(!PROB_EQ(p_qt_is_one, PROB_ZERO));
                 norm_coef = PROB_MUL_SQRT_D(norm_coef, PROB_DIV(PROB_ONE, p_qt_is_one));
             }
             else {
-                curr_state[curr_ct] = '0';
+                outcome = '0';
                 assert(!PROB_EQ(p_qt_is_one, PROB_ONE));
                 norm_coef = PROB_MUL_SQRT_D(norm_coef, PROB_DIV(PROB_ONE, PROB_SUB(PROB_ONE, p_qt_is_one)));
             }
+            q_state[j] = outcome;
+            c_state[curr_ct] = outcome;
         }
-        htab_m_lookup_add(state_table, curr_state);
+        htab_m_lookup_add(state_table, c_state);
     }
     htab_m_print_all(state_table, output);
     htab_m_free(state_table);

@@ -48,6 +48,7 @@ int norm_track_init(const char *csv_path) {
     }
 
     s_gate_idx = 0;
+    max_dev = LEAF_ZERO;   // a second simulation in the process starts afresh (#91)
     g_norm_track_enabled = 1;
 
     write_header();

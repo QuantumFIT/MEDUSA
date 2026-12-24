@@ -40,30 +40,42 @@ qBDD mtbdd_b_xt_mul_i(qBDD t, qBDD b) {
 }
 
 
-long get_coef(uint32_t start, uint32_t end, uint32_t target, char *curr_state)
+/* 2^k, exactly: a power of two is exact in every leaf scalar type while it is
+ * in range. The skip coefficients and path counts below were integer shifts,
+ * undefined from 32 (int) or 64 (uint64_t) skipped variables on (#91). */
+prob_t prob_pow2(uint32_t k)
 {
-    long skip;
+    prob_t r = PROB_ONE, b = PROB_FROM_I(2);
+    for (; k; k >>= 1, b = PROB_MUL(b, b)) {
+        if (k & 1) r = PROB_MUL(r, b);
+    }
+    return r;
+}
+
+prob_t get_coef(uint32_t start, uint32_t end, uint32_t target, char *curr_state)
+{
+    uint32_t k;    // skip = 2^k
     if (end > target && start < target) {
-        skip = 1 << (end - target - 1);
+        k = end - target - 1;
         for (uint32_t i = start; i < target; i++) {
             if (curr_state[i] == NOT_MEASURED_CHAR) {
-                skip *= 2;
+                k++;
             }
         }
     }
     else if (end <= target) {
         // It is probable that some skipped qubits were measured
-        skip = 1;
+        k = 0;
         for (uint32_t i = start; i < target; i++) {
             if (curr_state[i] == NOT_MEASURED_CHAR) {
-                skip *= 2;
+                k++;
             }
         }
     }
     else {
-        skip = 1 << (end - start - 1); // -1 as the first skip is done by having both skip_low, skip_high
+        k = end - start - 1; // -1 as the first skip is done by having both skip_low, skip_high
     }
-    return skip;
+    return prob_pow2(k);
 }
 
 prob_t interface_prob_sum(qBDD t, uint32_t xt, char* curr_state, int n) {
@@ -90,7 +102,7 @@ prob_t interface_prob_sum(qBDD t, uint32_t xt, char* curr_state, int n) {
     else {
         var_high = qBDD_getVar(high);
     }
-    long skip_high = get_coef(var_a, var_high, xt, curr_state);
+    prob_t skip_high = get_coef(var_a, var_high, xt, curr_state);
 
     qBDD low = qBDD_getLow(t);
     uint32_t var_low;
@@ -100,24 +112,24 @@ prob_t interface_prob_sum(qBDD t, uint32_t xt, char* curr_state, int n) {
     else {
         var_low = qBDD_getVar(low);
     }
-    long skip_low = get_coef(var_a, var_low, xt, curr_state);
+    prob_t skip_low = get_coef(var_a, var_low, xt, curr_state);
 
     // recursion
     if (var_a == xt || curr_state[var_a] == '1') {
         res = interface_prob_sum(high, xt, curr_state, n);
-        res = PROB_MUL(res, PROB_FROM_I(skip_high));
+        res = PROB_MUL(res, skip_high);
     }
     else if (curr_state[var_a] == '0') {
         res = interface_prob_sum(low, xt, curr_state, n);
-        res = PROB_MUL(res, PROB_FROM_I(skip_low));
+        res = PROB_MUL(res, skip_low);
     }
     else {
         
         prob_t res_low = interface_prob_sum(low, xt, curr_state, n);
-        res_low = PROB_MUL(res_low, PROB_FROM_I(skip_low));
+        res_low = PROB_MUL(res_low, skip_low);
 
         prob_t res_high = interface_prob_sum(high, xt, curr_state, n);
-        res_high = PROB_MUL(res_high, PROB_FROM_I(skip_high));
+        res_high = PROB_MUL(res_high, skip_high);
 
         res = PROB_ADD(res_low, res_high);
     }
@@ -125,27 +137,27 @@ prob_t interface_prob_sum(qBDD t, uint32_t xt, char* curr_state, int n) {
     return res;
 }
 
-static prob_t prob_sum_recurse(qBDD t, uint32_t var, int n, uint64_t path_count)
+static prob_t prob_sum_recurse(qBDD t, uint32_t var, int n, prob_t path_count)
 {
     if (qBDD_isFalse(t)) return PROB_ZERO;
 
     if (qBDD_isTerminal(t)) {
         prob_t p = qBDD_calculateProb(t);
         // variables from 'var' to 'n-1' are all skipped = 2^(n-var) equal paths
-        uint64_t remaining = ((int)var < n) ? (1ULL << (n - var)) : 1ULL;
-        return PROB_MUL(PROB_MUL(p, PROB_FROM_U(path_count)), PROB_FROM_U(remaining));
+        prob_t remaining = ((int)var < n) ? prob_pow2((uint32_t)n - var) : PROB_ONE;
+        return PROB_MUL(PROB_MUL(p, path_count), remaining);
     }
 
     uint32_t var_a = qBDD_getVar(t);
 
     // Variables skipped between 'var' and 'var_a' p each doubles the path count
-    uint64_t multiplier = 1ULL << (var_a - var);
+    prob_t multiplier = prob_pow2(var_a - var);
 
     qBDD high = qBDD_getHigh(t);
-    prob_t res_high = prob_sum_recurse(high, var_a + 1, n, path_count * multiplier);
+    prob_t res_high = prob_sum_recurse(high, var_a + 1, n, PROB_MUL(path_count, multiplier));
 
     qBDD low = qBDD_getLow(t);
-    prob_t res_low  = prob_sum_recurse(low,  var_a + 1, n, path_count * multiplier);
+    prob_t res_low  = prob_sum_recurse(low,  var_a + 1, n, PROB_MUL(path_count, multiplier));
 
     return PROB_ADD(res_high, res_low);
 }
@@ -159,7 +171,7 @@ static prob_t prob_sum_recurse(qBDD t, uint32_t var, int n, uint64_t path_count)
  */
 prob_t qBDD_total_prob(qBDD t, int n)
 {
-    return prob_sum_recurse(t, 0, n, 1ULL);
+    return prob_sum_recurse(t, 0, n, PROB_ONE);
 }
 
 /* end of "mtbdd.c" */
