@@ -87,6 +87,27 @@ static void test_m_duplicate_counting(void)
     htab_m_free(t);
 }
 
+/* An outcome's count past 2^32 (4.3e9 samples of one outcome): it was an
+ * unsigned, which wrapped to 0 and left the counts not summing to the samples.
+ * Set just below the old limit rather than counting that far. */
+static void test_m_count_past_32_bits(void)
+{
+    TEST_SECTION("htab: measure count past 2^32");
+
+    htab_t *t = htab_init(INITIAL_BUCKETS);
+    htab_m_lookup_add(t, "1");
+    htab_item_t *it = NULL;
+    for (size_t b = 0; b < t->arr_size && !it; b++)
+        it = t->arr_ptr[b];
+    TEST_ASSERT(it != NULL);
+    if (it) {
+        it->data.value = 0xFFFFFFFFu;
+        htab_m_lookup_add(t, "1");
+        TEST_ASSERT_MSG(it->data.value == 0x100000000ull, "the count wrapped at 2^32");
+    }
+    htab_m_free(t);
+}
+
 static void test_m_print_all(void)
 {
     TEST_SECTION("htab: measure table prints every entry");
@@ -259,6 +280,7 @@ int main(void)
 
     test_m_insert_and_growth();
     test_m_duplicate_counting();
+    test_m_count_past_32_bits();
     test_m_print_all();
     test_m_clear();
     test_s_insert_and_growth();
