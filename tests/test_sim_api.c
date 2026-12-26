@@ -458,7 +458,7 @@ static void test_measure_exact(void)
                 }
                 double got = PROB_TO_D(measure(&circ, (uint32_t)xt, state, n));
                 checked++;
-                if (got > exact + tol || got < exact - tol) {
+                if (!(fabs(got - exact) <= tol)) {   /* NaN fails too */
                     if (bad++ < 5)
                         fprintf(stderr, "  circuit %zu, target q[%d], state %s: measure %g, exact %g\n",
                                 c, xt, state, got, exact);
