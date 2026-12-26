@@ -3,6 +3,7 @@
  * @brief Hash table implementation (for both measurement results and symbolic simulation)
  */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "symexp_list.h"
@@ -25,8 +26,9 @@ typedef void* htab_key_t;
 typedef char* htab_m_key_t;
 /// Key type for symbolic hash table
 typedef symexp_list_t* htab_s_key_t;
-/// Universal hash table data value type
-typedef unsigned htab_value_t;
+/// Universal hash table data value type: 64 bits, as a measurement outcome
+/// can count more than 2^32 samples (an unsigned wrapped silently)
+typedef uint64_t htab_value_t;
 
 /// Data in a hash table item
 typedef struct htab_data {

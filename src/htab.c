@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <string.h>
 #include <stdbool.h>
 #include <gmp.h>
@@ -313,7 +314,7 @@ void htab_m_print_all(htab_t *t, FILE *output)
             for(int i=(strlen(curr->data.key)-1); i >= 0 ;i--) {
                 putc(htab_m_get_key(curr)[i], output);
             }
-            fprintf(output,"\'    %u\n", curr->data.value);
+            fprintf(output,"\'    %" PRIu64 "\n", curr->data.value);
             curr = curr->next;
         }
     }
