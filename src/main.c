@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <getopt.h>
+#include <limits.h>
 #include <time.h>
 #include <sys/resource.h>
 #include "symb_utils.h"
@@ -89,6 +90,9 @@ int main(int argc, char *argv[])
 
     
     int opt;
+    /* Long-only options get values above any char, so none can be confused
+     * with a short option's letter (as 'S' could with 's' for --symbolic). */
+    enum { OPT_SEED = CHAR_MAX + 1 };
     static struct option long_options[] = {
         {"help",     no_argument,        0, 'h'},
         {"info",     no_argument,        0, 'i'},
@@ -100,7 +104,7 @@ int main(int argc, char *argv[])
         {"norm-csv",   required_argument, 0, 'c'},
         {"tree-simulation", no_argument,  0, 't'},
         {"norm-error", no_argument,       0, 'e'},
-        {"seed",       required_argument, 0, 'S'},
+        {"seed",       required_argument, 0, OPT_SEED},
 
         {0, 0, 0, 0}
     };
@@ -153,7 +157,7 @@ int main(int argc, char *argv[])
             case 't':
                 use_tree_sim = true;
                 break;
-            case 'S': {
+            case OPT_SEED: {
                 errno = 0;
                 unsigned long long v = strtoull(optarg, &endptr, 10);
                 // Digits only: strtoull would also take leading blanks and a sign,
