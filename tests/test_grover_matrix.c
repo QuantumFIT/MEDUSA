@@ -179,7 +179,7 @@ static int run_one(const char *label, const char *path, int n_search, int symbol
     }
 
     int n = info.n_qubits;
-    /* sim_file allocates the loop-timing arrays (and bits_to_measure for
+    /* sim_file allocates the loop-timing arrays (and qubit_of_bit for
      * measured circuits); main.c frees them via free_sim_info and so must we.
      * n is copied out above, so the info is done with here. */
     free_sim_info(&info);

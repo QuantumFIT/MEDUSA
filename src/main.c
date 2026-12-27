@@ -223,7 +223,7 @@ int main(int argc, char *argv[])
     }
     if (sim_successful && opt_measure && info.is_measure) {
         sim_samples_t drawn;
-        measure_all(samples, seed, circ, info.n_qubits, info.bits_to_measure, &drawn);
+        measure_all(samples, seed, circ, info.n_qubits, info.qubit_of_bit, &drawn);
         print_samples(measure_output, &drawn);
         free_samples(&drawn);
     }
