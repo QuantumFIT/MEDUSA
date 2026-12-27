@@ -31,12 +31,20 @@ typedef struct ref_elem {
     vars_t old;
     vars_t new_elem;
     struct ref_elem *next;
+    /// next element in the same bucket of ref_list_t.buckets
+    struct ref_elem *hnext;
 } ref_elem_t;
 
 /// Type for the refined list
 typedef struct ref_list {
     ref_elem_t *first;
-    ref_elem_t *cur;
+    /// The elements again, hashed by (old, the new variable's update), so
+    /// that refine_var_check finds an existing split without walking the list
+    ref_elem_t **buckets;
+    /// number of buckets - 1 (a power of two)
+    size_t mask;
+    /// number of elements
+    size_t count;
 } ref_list_t;
 
 /// Type for storing the new variable values (in order to check for conflicts)
