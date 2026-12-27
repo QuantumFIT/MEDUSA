@@ -85,14 +85,15 @@ typedef leaf_scalar_t prob_t;
 /**
  * The factor for the variables first .. end-1, which a path in the diagram
  * skips: 2 for each one not yet measured (both of its values lead to the same
- * leaf, and both count), 1 for a measured one and for the target.
+ * leaf, and both count), 1 for a measured one and for the target. Exact
+ * (prob_pow2) while 2^k is in prob_t's range; infinite past it.
  *
  * @param first the first skipped variable
  * @param end the variable of the next node (or n for a terminal)
  * @param target the qubit being measured, counted as 1
  * @param qubit_state per qubit: '0', '1', or NOT_MEASURED_CHAR
  */
-double get_coef(uint32_t first, uint32_t end, uint32_t target, const char *qubit_state);
+prob_t get_coef(uint32_t first, uint32_t end, uint32_t target, const char *qubit_state);
 
 /// 2^k as a prob_t, exact while in the type's range
 prob_t prob_pow2(uint32_t k);

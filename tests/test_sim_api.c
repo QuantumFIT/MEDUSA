@@ -155,7 +155,7 @@ static bool sample(const char *qasm, unsigned long n, uint64_t seed, sim_samples
     init_sim_info(&info);
     bool ok = sim_string(qasm, &circ, &CLASSIC, &info) == SIM_OK && info.is_measure;
     if (ok) {
-        measure_all(n, seed, circ, info.n_qubits, info.qubit_of_bit, out);
+        ok = measure_all(n, seed, circ, info.n_qubits, info.qubit_of_bit, out) == SIM_OK;
         *nq = info.n_qubits;
         deleteCircuit(&circ);
     }

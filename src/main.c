@@ -200,6 +200,7 @@ int main(int argc, char *argv[])
     clock_gettime(CLOCK_MONOTONIC, &t_start); // Start the timer
     bool sim_successful = false;
     bool sim_rejected = false; // sim_file refused the input (and has said why)
+    bool measure_ok = true;    // --measure drew its samples (or was not asked for)
     if (use_tree_sim) {
     #ifdef USE_MOSF
             printf("Parsing MOSF file and simulating...\n");
@@ -223,9 +224,14 @@ int main(int argc, char *argv[])
     }
     if (sim_successful && opt_measure && info.is_measure) {
         sim_samples_t drawn;
-        measure_all(samples, seed, circ, info.n_qubits, info.qubit_of_bit, &drawn);
-        print_samples(measure_output, &drawn);
-        free_samples(&drawn);
+        if (measure_all(samples, seed, circ, info.n_qubits, info.qubit_of_bit, &drawn) == SIM_OK) {
+            print_samples(measure_output, &drawn);
+            free_samples(&drawn);
+        } else {
+            fprintf(stderr, "ERROR: --measure: a probability is outside the range of this leaf "
+                            "type (too many qubits in superposition); try an f80 or f128 build.\n");
+            measure_ok = false;
+        }
     }
 
     clock_gettime(CLOCK_MONOTONIC, &t_finish); // End the timer
@@ -308,5 +314,5 @@ int main(int argc, char *argv[])
      * ones it has already reported on stderr. Returning 0 in those cases made
      * a failed run indistinguishable from a successful one for anything
      * scripting MEDUSA. See issue #13. */
-    return (sim_successful && out_ok) ? 0 : 1;
+    return (sim_successful && out_ok && measure_ok) ? 0 : 1;
 }
