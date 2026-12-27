@@ -8,6 +8,8 @@
 
 /// Coefficient for resizing refine data's update array
 #define UPDATE_RESIZE_COEF 2
+/// Initial number of buckets of the refine list's hash (a power of two)
+#define REF_BUCKETS_INIT 64
 
 // =================
 // Refine internal:
@@ -19,7 +21,10 @@ rdata_t* rdata_create(vmap_t *vm)
 
     rd->ref = my_malloc(sizeof(ref_list_t));
     rd->ref->first = NULL;
-    rd->ref->cur = NULL;
+    rd->ref->count = 0;
+    rd->ref->mask = REF_BUCKETS_INIT - 1;
+    rd->ref->buckets = my_malloc(sizeof(ref_elem_t *) * REF_BUCKETS_INIT);
+    memset(rd->ref->buckets, 0, sizeof(ref_elem_t *) * REF_BUCKETS_INIT);
 
     rd->upd = my_malloc(sizeof(upd_list_t));
     rd->upd->size = vm->msize;
@@ -41,6 +46,7 @@ void rdata_delete(rdata_t *rd)
 
     free(rd->upd->arr); // stores only stree*, trees are freed when the value MTBDD is deleted
     free(rd->upd);
+    free(rd->ref->buckets);
     free(rd->ref);
     free(rd);
 }
@@ -56,6 +62,32 @@ static inline symexp_t *upd_norm(symexp_t *data)
 }
 
 /**
+ * Hash of a split: the variable it splits off and the update of the new
+ * variable (an interned expression or SYMEXP_NULL, so its address will do).
+ */
+static inline size_t ref_hash(vars_t old, const symexp_t *data)
+{
+    uint64_t h = ((uint64_t)old * UINT64_C(0x9e3779b97f4a7c15)) ^ (uint64_t)(uintptr_t)data;
+    h *= UINT64_C(0xbf58476d1ce4e5b9);
+    return (size_t)(h ^ (h >> 29));
+}
+
+static void ref_grow(rdata_t *rd)
+{
+    ref_list_t *ref = rd->ref;
+    size_t n = (ref->mask + 1) * 2;
+    free(ref->buckets);
+    ref->buckets = my_malloc(sizeof(ref_elem_t *) * n);
+    memset(ref->buckets, 0, sizeof(ref_elem_t *) * n);
+    ref->mask = n - 1;
+    for (ref_elem_t *e = ref->first; e != NULL; e = e->next) {
+        size_t idx = ref_hash(e->old, rd->upd->arr[e->new_elem]) & ref->mask;
+        e->hnext = ref->buckets[idx];
+        ref->buckets[idx] = e;
+    }
+}
+
+/**
  * Adds new variable and its value to the update array, refine list and vmap array
  */
 static void rdata_add(rdata_t *rd, vars_t old, vars_t new, symexp_t *data)
@@ -65,7 +97,7 @@ static void rdata_add(rdata_t *rd, vars_t old, vars_t new, symexp_t *data)
     new_ref_elem->new_elem = new;
     new_ref_elem->next = rd->ref->first;
     rd->ref->first = new_ref_elem;
-    
+
     if (new >= rd->upd->size) {
         size_t old_size = rd->upd->size;
         rd->upd->size *= UPDATE_RESIZE_COEF;
@@ -78,19 +110,18 @@ static void rdata_add(rdata_t *rd, vars_t old, vars_t new, symexp_t *data)
     }
     rd->upd->arr[new] = upd_norm(data);
 
+    /* upd[new] never changes from here on (refine_var_check writes only
+     * unset slots), so the element's hash stays valid. */
+    if (++rd->ref->count > rd->ref->mask + 1) {
+        ref_grow(rd);   /* rehashes the whole list, the new element included */
+    }
+    else {
+        size_t idx = ref_hash(old, rd->upd->arr[new]) & rd->ref->mask;
+        new_ref_elem->hnext = rd->ref->buckets[idx];
+        rd->ref->buckets[idx] = new_ref_elem;
+    }
+
     vmap_add(rd->vm, old);
-}
-
-static void rdata_ref_first(rdata_t *rd)
-{
-    rd->ref->cur =  rd->ref->first;
-}
-
-/* Only called on a cursor that is on an element: refine_var_check's loop
- * tests rd->ref->cur before every step. */
-static void rdata_ref_next(rdata_t *rd)
-{
-    rd->ref->cur = rd->ref->cur->next;
 }
 
 /**
@@ -110,16 +141,13 @@ vars_t refine_var_check(vars_t var, symexp_t *data, rdata_t *rd)
         return var;
     }
 
-    // check if the same update already doesn't exist
-    rdata_ref_first(rd);
-    while(rd->ref->cur) {
-        if ((rd->ref->cur->old == var) && 
-            ((data == SYMEXP_NULL && rd->upd->arr[rd->ref->cur->new_elem] == SYMEXP_NULL) ||
-             (data != SYMEXP_NULL && symexp_cmp(data, rd->upd->arr[rd->ref->cur->new_elem]))
-            )) {
-            return rd->ref->cur->new_elem;
+    // check if the same update already doesn't exist: a split of var whose
+    // new variable has this update (data is interned or SYMEXP_NULL, so equal
+    // updates are equal pointers)
+    for (ref_elem_t *e = rd->ref->buckets[ref_hash(var, data) & rd->ref->mask]; e != NULL; e = e->hnext) {
+        if (e->old == var && rd->upd->arr[e->new_elem] == data) {
+            return e->new_elem;
         }
-        rdata_ref_next(rd);
     }
 
     vars_t new = rd->vm->next_var; // next_var is incremented during rdata_add when adding into vmap
