@@ -33,7 +33,7 @@ void init_sim_info(sim_info_t *i)
 {
     i->n_qubits = 0;
     i->is_measure = false;
-    i->bits_to_measure = NULL;
+    i->qubit_of_bit = NULL;
     i->n_loops = 0;
     i->t_len = 0;
     i->t_el_loop = NULL;
@@ -45,8 +45,8 @@ void init_sim_info(sim_info_t *i)
 
 void free_sim_info(sim_info_t *i)
 {
-    free(i->bits_to_measure);
-    i->bits_to_measure = NULL;
+    free(i->qubit_of_bit);
+    i->qubit_of_bit = NULL;
     free(i->t_el_loop);
     i->t_el_loop = NULL;
     free(i->t_el_eval);
@@ -345,7 +345,7 @@ static bool get_c_idx(FILE *in, sim_info_t *info, int n_bits, uint32_t *out)
     }
 
     /* Likewise no "bit register missing" check: the measure branch rejects a
-     * NULL bits_to_measure before it reads either operand. */
+     * NULL qubit_of_bit before it reads either operand. */
     if (c >= (uint32_t)n_bits) {
         return sim_error(info, SIM_ERR_SYNTAX,
                          "Invalid format - bit index c[%u] is outside the declared "
@@ -562,9 +562,9 @@ sim_status_t sim_file(FILE *in, qBDD *circ, const sim_flags_t *flags, sim_info_t
                 FAIL(SIM_ERR_UNSUPPORTED, "Bit register size is different than the size of the qubit register - currently not supported.");
             }
 
-            info->bits_to_measure = my_malloc(n * sizeof(int));
+            info->qubit_of_bit = my_malloc(n * sizeof(int));
             for (uint32_t i=0; i < n; i++) {
-                (info->bits_to_measure)[i] =  Q_NOT_MEASURED;
+                (info->qubit_of_bit)[i] =  Q_NOT_MEASURED;
             }
 
             while (isspace(c = next_char(in, info))) { }
@@ -746,15 +746,17 @@ sim_status_t sim_file(FILE *in, qBDD *circ, const sim_flags_t *flags, sim_info_t
                 continue; // ';' not expected
             }
             else if ((strcmp(cmd, "measure") == 0) || (strcmp(cmd, bit_reg) == 0)) {
-                if (info->bits_to_measure == NULL) {
+                if (info->qubit_of_bit == NULL) {
                     FAIL(SIM_ERR_SYNTAX, "Measuring into an uninitialized bit register.");
                 }
-                /* qt indexes bits_to_measure, so it is a qubit index and gets
-                 * the qubit bound. ct is a *classical bit* index and gets the
-                 * bit-register bound - the two registers are required to be
-                 * the same size just above, so today these coincide, but
-                 * checking ct against n_qubits would report "qubit index" for
-                 * what the user wrote as a bit index. */
+                /* qt is a qubit index and gets the qubit bound; ct is a
+                 * *classical bit* index and gets the bit-register bound - the
+                 * two registers are required to be the same size just above,
+                 * so today these coincide, but checking ct against n_qubits
+                 * would report "qubit index" for what the user wrote as a bit
+                 * index. Indexed by bit, so a later measurement into the same
+                 * bit replaces an earlier one, and a qubit can fill several
+                 * bits. */
                 uint32_t qt, ct;
                 if ((strcmp(cmd, "measure") == 0)) {
                     TRY(get_q_idx(in, info, &qt));
@@ -766,7 +768,7 @@ sim_status_t sim_file(FILE *in, qBDD *circ, const sim_flags_t *flags, sim_info_t
                 }
                 
                 info->is_measure = true;
-                (info->bits_to_measure)[qt] = ct;
+                (info->qubit_of_bit)[ct] = (int)qt;
             }
             else if (strcasecmp(cmd, "x") == 0) {
                 uint32_t qt;
@@ -1028,7 +1030,7 @@ static double uniform01(uint64_t *state)
 }
 
 void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
-                 const int *bits_to_measure, sim_samples_t *out)
+                 const int *qubit_of_bit, sim_samples_t *out)
 {
     assert(out != NULL);
     assert(n > 0);
@@ -1041,12 +1043,25 @@ void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
     prob_t norm_coef;
     /* curr_state is the classical register, as reported; qubit_state what
      * measure reads: the outcomes so far per qubit. They differ whenever a
-     * qubit is measured into a bit of another index. */
+     * qubit is measured into a bit of another index. Each qubit that some bit
+     * reads is measured once (measured[]), in qubit order, and the bits are
+     * filled from the outcomes afterwards: a qubit measured into two bits
+     * gives both the same value, and a bit measured into twice reads the
+     * qubit of the last measurement. */
     char curr_state[n+1];
     char qubit_state[n+1];
+    bool measured[n];
     curr_state[n] = '\0';
     qubit_state[n] = '\0';
-    int curr_ct;
+    for (int j = 0; j < n; j++) {
+        measured[j] = false;
+    }
+    for (int b = 0; b < n; b++) {
+        if (qubit_of_bit[b] != Q_NOT_MEASURED) {
+            assert(qubit_of_bit[b] >= 0 && qubit_of_bit[b] < n);
+            measured[qubit_of_bit[b]] = true;
+        }
+    }
     uint64_t rng = seed;
 
     /* n^3 - 1 buckets, as ever (the order the outcomes come out in follows
@@ -1065,8 +1080,7 @@ void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
         }
 
         for (int j=0; j < n; j++) {
-            curr_ct = bits_to_measure[j];
-            if (curr_ct ==  Q_NOT_MEASURED) {
+            if (!measured[j]) {
                 continue;
             }
 
@@ -1080,16 +1094,19 @@ void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
             // Compared as a double (PROB_D_LT), not rounded to prob_t first.
             random = uniform01(&rng);
             if (PROB_D_LT(random, p_qt_is_one)) {
-                curr_state[curr_ct] = '1';
                 qubit_state[j] = '1';
                 assert(!PROB_EQ(p_qt_is_one, PROB_ZERO));
                 norm_coef = PROB_MUL_SQRT_D(norm_coef, PROB_DIV(PROB_ONE, p_qt_is_one));
             }
             else {
-                curr_state[curr_ct] = '0';
                 qubit_state[j] = '0';
                 assert(!PROB_EQ(p_qt_is_one, PROB_ONE));
                 norm_coef = PROB_MUL_SQRT_D(norm_coef, PROB_DIV(PROB_ONE, PROB_SUB(PROB_ONE, p_qt_is_one)));
+            }
+        }
+        for (int b = 0; b < n; b++) {
+            if (qubit_of_bit[b] != Q_NOT_MEASURED) {
+                curr_state[b] = qubit_state[qubit_of_bit[b]];
             }
         }
         htab_m_lookup_add(state_table, curr_state);

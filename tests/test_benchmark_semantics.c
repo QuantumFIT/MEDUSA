@@ -48,7 +48,7 @@ static bool sim_path(const char *path, qBDD *out, int *n_qubits)
     bool ok = (sim_file(f, out, &flags, &info) == SIM_OK);
     fclose(f);
     if (ok) *n_qubits = info.n_qubits;
-    /* sim_file allocates the loop-timing arrays (and bits_to_measure for
+    /* sim_file allocates the loop-timing arrays (and qubit_of_bit for
      * measured circuits); main.c frees them via free_sim_info and so must we,
      * on the failure path too. */
     free_sim_info(&info);

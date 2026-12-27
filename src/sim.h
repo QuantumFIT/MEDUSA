@@ -34,7 +34,7 @@ typedef enum sim_status {
 typedef struct sim_info {
     int n_qubits;         /// Number of qubits in the circuit
     bool is_measure;      /// True if some measure operation is encountered
-    int *bits_to_measure; /// Array for storing the qubits that are to be measured
+    int *qubit_of_bit;    /// For each classical bit, the qubit last measured into it, or Q_NOT_MEASURED
     size_t n_loops;       /// Total number of loops in the circuit
     size_t t_len;         /// Lenght of both time arrays
     double *t_el_loop;    /// Array for the total elapsed time for each loop
@@ -104,7 +104,7 @@ typedef enum sim_loop_count_result {
  */
 sim_loop_count_t sim_loop_count(long long start, long long step, long long end, uint64_t *iters);
 
-/// In sim_info_t.bits_to_measure: this qubit is not measured
+/// In sim_info_t.qubit_of_bit: nothing is measured into this classical bit
 #define Q_NOT_MEASURED -1
 
 /// One outcome drawn by measure_all, and how often it was drawn
@@ -120,8 +120,8 @@ typedef struct sim_samples {
 } sim_samples_t;
 
 /**
- * Samples the measurement of the qubits listed in bits_to_measure (at the end
- * of the circuit) and fills out with the outcomes and their counts. The
+ * Samples the measurement of the qubits named in qubit_of_bit (at the end
+ * of the circuit; each qubit once, however many bits it is measured into) and fills out with the outcomes and their counts. The
  * random numbers come from MEDUSA's own generator (SplitMix64), started from
  * seed, so the same seed gives the same sequence of draws on every platform.
  * The samples are the same when the probabilities the draws are compared with
@@ -134,11 +134,11 @@ typedef struct sim_samples {
  * @param seed seed of the random number generator
  * @param circ the final state
  * @param n number of qubits (and classical bits)
- * @param bits_to_measure for each qubit, the classical bit it is measured into, or Q_NOT_MEASURED
+ * @param qubit_of_bit for each classical bit, the qubit last measured into it, or Q_NOT_MEASURED
  * @param out filled with the outcomes; its previous contents are not freed
  */
 void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
-                 const int *bits_to_measure, sim_samples_t *out);
+                 const int *qubit_of_bit, sim_samples_t *out);
 
 /** Prints s as the CLI does ("Sampled results:", then one outcome per line). */
 void print_samples(FILE *output, const sim_samples_t *s);

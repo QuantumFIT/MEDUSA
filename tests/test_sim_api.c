@@ -155,7 +155,7 @@ static bool sample(const char *qasm, unsigned long n, uint64_t seed, sim_samples
     init_sim_info(&info);
     bool ok = sim_string(qasm, &circ, &CLASSIC, &info) == SIM_OK && info.is_measure;
     if (ok) {
-        measure_all(n, seed, circ, info.n_qubits, info.bits_to_measure, out);
+        measure_all(n, seed, circ, info.n_qubits, info.qubit_of_bit, out);
         *nq = info.n_qubits;
         deleteCircuit(&circ);
     }
@@ -473,10 +473,11 @@ static void test_measure_exact(void)
 }
 
 /* The cases from issue #75 through measure_all: a subset without q[0], and a
- * Bell pair on q[0], q[2] read into c[0], c[1] with q[1] unmeasured. */
+ * Bell pair on q[0], q[2] read into c[0], c[1] with q[1] unmeasured; then
+ * a bit measured into twice, and a qubit measured into two bits. */
 static void test_measure_subsets(void)
 {
-    TEST_SECTION("measure_all: subsets without q[0], other classical bits");
+    TEST_SECTION("measure_all: subsets without q[0], other classical bits, repeated bits and qubits");
     sim_samples_t s;
     int nq;
     static const char *LAST = HDR "bit[3] c;\nqubit[3] q;\nx q[2];\nc[2] = measure q[2];\n";
@@ -494,6 +495,25 @@ static void test_measure_subsets(void)
                               "c[2] = measure q[0];\nc[0] = measure q[2];\n";
     TEST_ASSERT(sample(SWAP, 100, 3, &s, &nq));
     TEST_ASSERT(s.n == 1 && count_of(&s, "1x0") == 100);
+    free_samples(&s);
+    /* Two measurements into c[0]: the later statement's qubit wins (q[0], 1),
+     * not the higher qubit index (q[1], 0). */
+    static const char *REBIND = HDR "bit[2] c;\nqubit[2] q;\nx q[0];\n"
+                                "c[0] = measure q[1];\nc[0] = measure q[0];\n";
+    TEST_ASSERT(sample(REBIND, 100, 4, &s, &nq));
+    TEST_ASSERT_MSG(s.n == 1 && count_of(&s, "x1") == 100, "c[0] is not the last measurement");
+    free_samples(&s);
+    /* One qubit into two bits: both get its outcome (only c[1] was filled). */
+    static const char *TWICE = HDR "bit[2] c;\nqubit[2] q;\nx q[0];\n"
+                               "c[0] = measure q[0];\nc[1] = measure q[0];\n";
+    TEST_ASSERT(sample(TWICE, 100, 5, &s, &nq));
+    TEST_ASSERT_MSG(s.n == 1 && count_of(&s, "11") == 100, "a qubit measured twice fills one bit");
+    free_samples(&s);
+    /* ... and in superposition the two bits always agree. */
+    static const char *TWICE_H = HDR "bit[2] c;\nqubit[2] q;\nh q[1];\n"
+                                 "c[0] = measure q[1];\nc[1] = measure q[1];\n";
+    TEST_ASSERT(sample(TWICE_H, 400, 6, &s, &nq));
+    TEST_ASSERT(s.n == 2 && count_of(&s, "00") + count_of(&s, "11") == 400);
     free_samples(&s);
 }
 
