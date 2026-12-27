@@ -3,7 +3,7 @@
  * @brief Symbolic variable mapping for qBDD terminals
  */
 
-#include "symexp_list.h"
+#include "symexp.h"
 #include "interface.h"
 
 #ifndef MTBDD_SYMB_MAP_H

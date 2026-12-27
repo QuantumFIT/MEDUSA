@@ -101,22 +101,26 @@ plain text when piped). Shared helpers: `tests/test_harness.h`, `tests/test_summ
   platform probe runs both in its SoftFloat job. Makefile-specific, so not in
   CTest
 - `make test-unit-htab` - unit tests for the hash table
-  (`tests/test_unit_htab.c`). `htab_resize` is static and fires from both
-  `lookup_add` paths once the load factor passes `AVG_LEN_MAX` (2), but no
+  (`tests/test_unit_htab.c`). `htab_resize` is static and fires from
+  `htab_m_lookup_add` once the load factor passes `AVG_LEN_MAX` (2), but no
   suite ever put enough entries in a table to reach it - 70.4% line, 59.4%
-  branch, with resize, `htab_m_clear` and `htab_s_lookup_remove` never
-  executed. The invariant that makes a rehash bug visible: re-inserting a key
+  branch, with resize and `htab_m_clear` never executed. The invariant that makes a rehash bug visible: re-inserting a key
   that is already present must not change `t->size`, so after N distinct
   inserts a second pass over the same N must leave the size at N. A dropped or
   mislinked entry shows up as growth. Mutation-checked against a resize that
   never runs, one that rehashes with the old bucket count, and one that drops
   colliding entries.
 
-  Two behaviours are pinned rather than asserted as correct: `htab_m_print_all`
-  emits each key **reversed** (keys are stored LSB-first), and
-  `htab_s_lookup_remove` frees the entry without decrementing `t->size`, so
-  the field over-counts after a removal. Nothing calls that function today, so
-  the second is latent
+  One behaviour is pinned rather than asserted as correct: `htab_m_print_all`
+  emits each key **reversed** (keys are stored LSB-first).
+
+  The same binary tests the symbolic expressions (`src/symexp.c`, #36), which
+  have their own intern table: one block per expression, `int64_t`
+  coefficients, and `mpz_t` ones only while a coefficient does not fit. It
+  checks interning across table growth, the order of the terms, cancellation,
+  the switch to big coefficients and back (equal expressions must stay one
+  pointer whichever way they were computed), and 20000 random operations
+  against a reference that keeps every coefficient as an `mpz_t`
 - `make test-unit-gmp` - unit tests for the GMP leaf primitive
   (`tests/test_unit_leaf_gmp.c`). `test_unit_api` is hard-wired to
   `LEAF_BACKEND_DOUBLES` and reads `leaf.pImpl->re`/`->im` throughout, so
@@ -408,7 +412,7 @@ MoToBuddy invokes it on:
 `freePimpl` frees only `LEAF_TYPE.pImpl`; MoToBuddy `free()`s the outer wrapper.
 
 Symbolic terminals register `terminal_symb_val_free` / `terminal_symb_map_free`
-(shell only - `symexp` lists live in the shared htab). Symb ops shallow-clone
+(shell only - the `symexp` expressions live in their intern table). Symb ops shallow-clone
 shells instead of aliasing operands. Teardown: `symexp_htab_delete`, `vmap`
 mapping list, `rdata->ref`, and `free_sim_info`.
 

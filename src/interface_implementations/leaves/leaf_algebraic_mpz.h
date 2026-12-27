@@ -12,7 +12,7 @@
 #include "../../mtbdd_out.h"
 #include "../../error.h"
 #include "../../symexp.h"
-#include "../../symexp_list.h"
+#include "../../symexp.h"
 #include "bdd.h"
 #include <math.h>
 #include <assert.h>

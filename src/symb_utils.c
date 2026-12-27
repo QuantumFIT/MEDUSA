@@ -50,15 +50,15 @@ void rdata_delete(rdata_t *rd)
  * as NULL in upd[] - that collides with "slot unset". Use SYMEXP_NULL instead
  * (same meaning as a false-leaf refine for eval / can_be_reduced).
  */
-static inline symexp_list_t *upd_norm(symexp_list_t *data)
+static inline symexp_t *upd_norm(symexp_t *data)
 {
-    return (data == NULL) ? (symexp_list_t *)SYMEXP_NULL : data;
+    return (data == NULL) ? (symexp_t *)SYMEXP_NULL : data;
 }
 
 /**
  * Adds new variable and its value to the update array, refine list and vmap array
  */
-static void rdata_add(rdata_t *rd, vars_t old, vars_t new, symexp_list_t *data)
+static void rdata_add(rdata_t *rd, vars_t old, vars_t new, symexp_t *data)
 {
     ref_elem_t *new_ref_elem = my_malloc(sizeof(ref_elem_t));
     new_ref_elem->old = old;
@@ -96,7 +96,7 @@ static void rdata_ref_next(rdata_t *rd)
 /**
  * Returns the refined variable for the given data
  */
-vars_t refine_var_check(vars_t var, symexp_list_t *data, rdata_t *rd)
+vars_t refine_var_check(vars_t var, symexp_t *data, rdata_t *rd)
 {
     data = upd_norm(data);
 
@@ -143,7 +143,7 @@ qBDD my_mtbdd_symb_refine_i(qBDD p_map, qBDD p_val, size_t rdata) {
  */
 static void eval_var(size_t var, rdata_t *rdata, coef_t *map, coef_t *new_map)
 {
-    symexp_list_t *expr = (symexp_list_t*)rdata->upd->arr[var];
+    symexp_t *expr = (symexp_t*)rdata->upd->arr[var];
     set_ui_generic(new_map[var], 0);
 
     if (expr != SYMEXP_NULL) {
@@ -152,22 +152,24 @@ static void eval_var(size_t var, rdata_t *rdata, coef_t *map, coef_t *new_map)
         init_generic(imm_res);
 
         if (expr != NULL) {
-            symexp_list_first(expr);
-            while (expr->active) {
+            mpz_t coef;
+            mpz_init(coef);
+            for (size_t i = 0; i < expr->nterms; i++) {
                 // gets the value of variable before loop (floating point)
-                set_generic(imm_res, map[expr->active->data->var]);
+                set_generic(imm_res, map[expr->terms[i].var]);
                 // multiplies by the coefficient (MPZ) in the expression
-                mul_mpz_generic(imm_res, imm_res, expr->active->data->coef);
+                symexp_coef_get(expr, i, coef);
+                mul_mpz_generic(imm_res, imm_res, coef);
 #if !defined(LEAF_BACKEND_GMP)
                 /* Per-term 1/√2 from float-symbolic T/Tdg (not the global H scale). */
-                for (unsigned s = 0; s < expr->active->data->sqrt2_inv; s++) {
+                for (uint32_t s = 0; s < expr->terms[i].sqrt2_inv; s++) {
                     mul_sqrt2inv_generic(imm_res, imm_res);
                 }
 #endif
                 // adds to the result map (floating point)
                 add_generic(new_map[var], new_map[var], imm_res);
-                symexp_list_next(expr);
             }
+            mpz_clear(coef);
         }
         clear_generic(imm_res);
     }
