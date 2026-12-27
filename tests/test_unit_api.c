@@ -14,6 +14,7 @@
 #include "qparam.h"
 #include "symexp_list.h"
 #include "norm_track.h"
+#include "sim.h"
 
 #include <stdint.h>
 #include <sys/types.h>
@@ -1408,8 +1409,9 @@ static void test_unary_apply_param_without_converter(void) {
 }
 
 /* #91: qBDD_total_prob's path counts are powers of two in prob_t; they were
- * uint64_t shifts, undefined from 64 skipped variables on. get_coef (a double,
- * #75) is checked past the 32 skips where its old int shift broke. */
+ * uint64_t shifts, undefined from 64 skipped variables on. get_coef (a prob_t
+ * since #92, a double before) is checked past the 32 skips where its old int
+ * shift broke. */
 static void test_prob_pow2_and_total_prob_past_64(void) {
     TEST_SECTION("prob_pow2 / get_coef / total_prob past 64 skipped variables");
 
@@ -1422,11 +1424,11 @@ static void test_prob_pow2_and_total_prob_past_64(void) {
     memset(st, NOT_MEASURED_CHAR, 40);
     st[40] = '\0';
     /* variables 0..39 skipped, target 39 counted once: 2^39 */
-    TEST_ASSERT_NEAR((get_coef(0, 40, 39, st)) / ldexp(1.0, 39), 1.0, 0.0);
+    TEST_ASSERT_NEAR(PROB_TO_D(get_coef(0, 40, 39, st)) / ldexp(1.0, 39), 1.0, 0.0);
     /* the same with target 0: 2^39 */
-    TEST_ASSERT_NEAR((get_coef(0, 40, 0, st)) / ldexp(1.0, 39), 1.0, 0.0);
+    TEST_ASSERT_NEAR(PROB_TO_D(get_coef(0, 40, 0, st)) / ldexp(1.0, 39), 1.0, 0.0);
     st[5] = '1';   /* a measured qubit before the target is not a skip */
-    TEST_ASSERT_NEAR((get_coef(0, 40, 39, st)) / ldexp(1.0, 38), 1.0, 0.0);
+    TEST_ASSERT_NEAR(PROB_TO_D(get_coef(0, 40, 39, st)) / ldexp(1.0, 38), 1.0, 0.0);
 
     /* A 70-qubit uniform state is one terminal with |amp|^2 = 2^-70 below 2^70
      * equal paths: the total is 1 (it was 2^-70 * 2^6). */
@@ -1436,6 +1438,59 @@ static void test_prob_pow2_and_total_prob_past_64(void) {
     qBDD_protect(t);
     TEST_ASSERT_NEAR(PROB_TO_D(qBDD_total_prob(t, 70)), 1.0, UNIT_EPS(1e-12));
     TEST_ASSERT_NEAR(PROB_TO_D(qBDD_total_prob(t, 64)), ldexp(1.0, -6), UNIT_EPS(1e-12));
+    qBDD_unprotect(t);
+    freePackage();
+}
+
+/* s-jobra on #76: get_coef was a double, so the factor for 1024 or more
+ * skipped unmeasured qubits was infinite even where prob_t (f80, f128) holds
+ * it. A 1100-qubit uniform state, built as one terminal (|amp|^2 = 2^-1100;
+ * the gates would snap such an amplitude to zero, below LEAF_ABS_EPS):
+ * - prob_t wider than double: q[0] is 1 with probability 1/2, and sampling
+ *   gives both outcomes;
+ * - f32/f64: 2^-1100 underflows and the factor overflows, so the probability
+ *   is NaN; measure_all returns SIM_ERR_RANGE (it aborted on an assert, or,
+ *   with NDEBUG, sampled from NaN). */
+static void test_measure_past_1023_skipped(void) {
+    TEST_SECTION("get_coef / measure / measure_all past 1023 skipped qubits");
+    enum { N = 1100 };
+    /* prob_t holds 2^1100 exactly when it is wider than double */
+    bool wide = !PROB_EQ(prob_pow2(N), prob_pow2(N + 1));
+
+    static char st[N + 1];
+    memset(st, NOT_MEASURED_CHAR, N);
+    st[N] = '\0';
+    prob_t c = get_coef(0, N, 0, st);                 /* 2^1099 */
+    TEST_ASSERT(PROB_EQ(c, prob_pow2(N - 1)));
+    if (wide)   /* c / 2^1098 == 2; with a double factor, inf */
+        TEST_ASSERT(PROB_EQ(PROB_DIV(c, prob_pow2(N - 2)), PROB_FROM_I(2)));
+
+    setup_pkg();
+    /* |amp|^2 = 2^-1100: amp = 2^-550, a double; squared in prob_t */
+    LEAF_TYPE *amp = heap_leaf(ldexp(1.0, -550), 0.0);
+    qBDD t = qBDD_maketerminal(qBDD_classicLType(), amp);
+    qBDD_protect(t);
+    prob_t p = measure(&t, 0, st, N);
+    if (wide)
+        TEST_ASSERT_NEAR(PROB_TO_D(p), 0.5, 1e-12);
+
+    static int bits[N];
+    for (int b = 0; b < N; b++) bits[b] = Q_NOT_MEASURED;
+    bits[0] = 0;
+    sim_samples_t s = { (sim_sample_t *)1, 7 };       /* overwritten either way */
+    sim_status_t got = measure_all(200, 1, t, N, bits, &s);
+    if (wide) {
+        TEST_ASSERT(got == SIM_OK && s.n == 2);
+        unsigned long total = 0;
+        for (size_t k = 0; k < s.n; k++) {
+            total += s.v[k].count;
+            TEST_ASSERT(s.v[k].count > 50);           /* about 100 each */
+        }
+        TEST_ASSERT(total == 200);
+        free_samples(&s);
+    } else {
+        TEST_ASSERT(got == SIM_ERR_RANGE && s.n == 0 && s.v == NULL);
+    }
     qBDD_unprotect(t);
     freePackage();
 }
@@ -1524,6 +1579,7 @@ int main(void) {
     test_grover_2q_marks_11();
     test_bell_state();
     test_prob_pow2_and_total_prob_past_64();
+    test_measure_past_1023_skipped();
     test_norm_track_max_dev_reset();
     test_cnot_protect_balance();
     test_toffoli_norm_regression();

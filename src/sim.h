@@ -25,6 +25,7 @@ typedef enum sim_status {
     SIM_ERR_SYNTAX,      /// The input is not a valid circuit
     SIM_ERR_UNSUPPORTED, /// The input is valid, but uses something MEDUSA does not support
     SIM_ERR_STREAM,      /// The input cannot be repositioned, which loops need (e.g. stdin)
+    SIM_ERR_RANGE,       /// measure_all: a probability is outside what the leaf type represents
 } sim_status_t;
 
 /// Max. length of the error message in sim_info (includes '\0')
@@ -136,8 +137,12 @@ typedef struct sim_samples {
  * @param n number of qubits (and classical bits)
  * @param qubit_of_bit for each classical bit, the qubit last measured into it, or Q_NOT_MEASURED
  * @param out filled with the outcomes; its previous contents are not freed
+ * @return SIM_OK, or SIM_ERR_RANGE (out empty) when a qubit's probability is
+ *         not a number in [0, 1]: the circuit is beyond the leaf type's
+ *         range, e.g. more than about 1000 qubits in superposition with
+ *         f32/f64/gmp, whose probabilities are doubles (or floats)
  */
-void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
+sim_status_t measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
                  const int *qubit_of_bit, sim_samples_t *out);
 
 /** Prints s as the CLI does ("Sampled results:", then one outcome per line). */

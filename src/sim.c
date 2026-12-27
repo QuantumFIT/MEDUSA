@@ -1029,8 +1029,8 @@ static double uniform01(uint64_t *state)
     return (double)(splitmix64(state) >> 11) * 0x1.0p-53;
 }
 
-void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
-                 const int *qubit_of_bit, sim_samples_t *out)
+sim_status_t measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
+                         const int *qubit_of_bit, sim_samples_t *out)
 {
     assert(out != NULL);
     assert(n > 0);
@@ -1085,8 +1085,16 @@ void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
             }
 
             p_qt_is_one = PROB_MUL(PROB_MUL(measure(&circ, j, qubit_state, n), norm_coef), norm_coef);
-            assert(PROB_LE(p_qt_is_one, PROB_FROM_D(1 + EPSILON))
-                   && PROB_LE(PROB_FROM_D(0 - EPSILON), p_qt_is_one));
+            /* Outside [0, 1], NaN or infinite: the probabilities are out of
+             * prob_t's range (an underflowed leaf times an infinite skip
+             * factor is NaN). An error, not samples from garbage. */
+            if (!(PROB_LE(p_qt_is_one, PROB_FROM_D(1 + EPSILON))
+                  && PROB_LE(PROB_FROM_D(0 - EPSILON), p_qt_is_one))) {
+                htab_m_free(state_table);
+                out->n = 0;
+                out->v = NULL;
+                return SIM_ERR_RANGE;
+            }
             // round
             if (PROB_LE(PROB_ONE, p_qt_is_one)) p_qt_is_one = PROB_ONE;
             else if (PROB_LE(p_qt_is_one, PROB_ZERO)) p_qt_is_one = PROB_ZERO;
@@ -1131,6 +1139,7 @@ void measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
         }
     }
     htab_m_free(state_table);
+    return SIM_OK;
 }
 
 void print_samples(FILE *output, const sim_samples_t *s)
