@@ -114,27 +114,39 @@ prob_t interface_prob_sum(qBDD t, uint32_t xt, char* curr_state, int n) {
     return res;
 }
 
-static prob_t prob_sum_recurse(qBDD t, uint32_t var, int n, uint64_t path_count)
+/* 2^k, exactly: a power of two is exact in every leaf scalar type while it is
+ * in range. qBDD_total_prob's path counts were uint64_t shifts, undefined from
+ * 64 skipped variables on (#91). */
+prob_t prob_pow2(uint32_t k)
+{
+    prob_t r = PROB_ONE, b = PROB_FROM_I(2);
+    for (; k; k >>= 1, b = PROB_MUL(b, b)) {
+        if (k & 1) r = PROB_MUL(r, b);
+    }
+    return r;
+}
+
+static prob_t prob_sum_recurse(qBDD t, uint32_t var, int n, prob_t path_count)
 {
     if (qBDD_isFalse(t)) return PROB_ZERO;
 
     if (qBDD_isTerminal(t)) {
         prob_t p = qBDD_calculateProb(t);
         // variables from 'var' to 'n-1' are all skipped = 2^(n-var) equal paths
-        uint64_t remaining = ((int)var < n) ? (1ULL << (n - var)) : 1ULL;
-        return PROB_MUL(PROB_MUL(p, PROB_FROM_U(path_count)), PROB_FROM_U(remaining));
+        prob_t remaining = ((int)var < n) ? prob_pow2((uint32_t)n - var) : PROB_ONE;
+        return PROB_MUL(PROB_MUL(p, path_count), remaining);
     }
 
     uint32_t var_a = qBDD_getVar(t);
 
     // Variables skipped between 'var' and 'var_a' p each doubles the path count
-    uint64_t multiplier = 1ULL << (var_a - var);
+    prob_t multiplier = prob_pow2(var_a - var);
 
     qBDD high = qBDD_getHigh(t);
-    prob_t res_high = prob_sum_recurse(high, var_a + 1, n, path_count * multiplier);
+    prob_t res_high = prob_sum_recurse(high, var_a + 1, n, PROB_MUL(path_count, multiplier));
 
     qBDD low = qBDD_getLow(t);
-    prob_t res_low  = prob_sum_recurse(low,  var_a + 1, n, path_count * multiplier);
+    prob_t res_low  = prob_sum_recurse(low,  var_a + 1, n, PROB_MUL(path_count, multiplier));
 
     return PROB_ADD(res_high, res_low);
 }
@@ -148,7 +160,7 @@ static prob_t prob_sum_recurse(qBDD t, uint32_t var, int n, uint64_t path_count)
  */
 prob_t qBDD_total_prob(qBDD t, int n)
 {
-    return prob_sum_recurse(t, 0, n, 1ULL);
+    return prob_sum_recurse(t, 0, n, PROB_ONE);
 }
 
 /* end of "mtbdd.c" */
