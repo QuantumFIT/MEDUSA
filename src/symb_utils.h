@@ -24,7 +24,7 @@ typedef struct mtbdd_symb {
 /**
  * Type for elements of the update array
  */
-typedef symexp_list_t* upd_elem_t;
+typedef symexp_t* upd_elem_t;
 
 /// Type for elements of the refined list (old_var -> new_var mapping)
 typedef struct ref_elem {
@@ -91,7 +91,7 @@ void symb_eval(qBDD *circ,  mtbdd_symb_t *symbc, uint64_t iters, rdata_t *rdata)
  */
 void symb_abort(mtbdd_symb_t *symbc);
 
-vars_t refine_var_check(vars_t var, symexp_list_t *data, rdata_t *rd);
+vars_t refine_var_check(vars_t var, symexp_t *data, rdata_t *rd);
 
 extern mpz_t globalSquareRootCoeffSymb;
 

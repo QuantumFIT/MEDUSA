@@ -5,7 +5,7 @@
 
 #include "leaf_algebraic_mpz.h"
 #include "../../hash.h"
-#include "../../symexp_list.h"
+#include "../../symexp.h"
 #include "../../mtbdd_out.h"
 #include "../../symb_utils.h"
 #include "../../medusa_mem_track.h"
@@ -29,10 +29,10 @@ struct LEAF_TYPE_IMPL {
 
 typedef struct sl_val {
     /// ptr to a list representing the symbolic expression for the first variable
-    symexp_list_t *a;
-    symexp_list_t *b;
-    symexp_list_t *c;
-    symexp_list_t *d;
+    symexp_t *a;
+    symexp_t *b;
+    symexp_t *c;
+    symexp_t *d;
 } sl_val_t;
 
 /// MTBDD leaf value with the variable mapping for symbolic representation

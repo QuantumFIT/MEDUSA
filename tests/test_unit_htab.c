@@ -1,27 +1,31 @@
 /**
- * Unit tests for the hash table (src/htab.c).
+ * Unit tests for the hash table (src/htab.c) and for the symbolic expressions
+ * with their intern table (src/symexp.c).
  *
- * htab.c sat at 70.4% line and 59.4% branch with three functions never
- * executed - htab_resize, htab_m_clear and htab_s_lookup_remove - because the
- * suites that use a table only ever put a handful of entries in one.
+ * htab.c sat at 70.4% line and 59.4% branch with htab_resize and htab_m_clear
+ * never executed, because the suites that use a table only ever put a handful
+ * of entries in one.
  *
  * htab_resize is the interesting one. It is static and genuinely reachable:
- * both htab_s_lookup_add and htab_m_lookup_add call it once the load factor
- * passes AVG_LEN_MAX (2), so it fires on any table that grows. Rehashing and
- * relinking chains is exactly the kind of code that is wrong in a way normal
- * use never notices, because a lost entry just looks like a fresh insert.
+ * htab_m_lookup_add calls it once the load factor passes AVG_LEN_MAX (2), so
+ * it fires on any table that grows. Rehashing and relinking chains is exactly
+ * the kind of code that is wrong in a way normal use never notices, because a
+ * lost entry just looks like a fresh insert.
  *
  * The invariant that catches that: inserting a key that is already present
  * must not change the table's size. So after inserting N distinct keys,
  * re-inserting the same N keys must leave size == N. If a resize dropped or
- * mislinked an entry, the second pass creates it again and size grows.
+ * mislinked an entry, the second pass creates it again and size grows. The
+ * symbolic table is checked the same way.
  *
- * The table is self-contained, so none of this needs a BDD package.
+ * Neither table needs a BDD package.
  */
 #include "test_harness.h"
 #include "htab.h"
-#include "symexp_list.h"
+#include "symexp.h"
 
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -177,101 +181,285 @@ static void test_m_clear(void)
     htab_m_free(t);
 }
 
-/* --- symbolic side ------------------------------------------------------- */
+/* --- symbolic expressions (src/symexp.c) --------------------------------- *
+ * Their intern table is in symexp.c (it was htab's "s" half before #36): one
+ * block per expression, int64_t coefficients with an mpz_t fallback. */
 
-/** A one-term symbolic expression, which is enough to key the table. */
-static symexp_list_t *make_expr(unsigned long var, long coef)
+static bool coef_is(const symexp_t *e, size_t i, const char *dec)
 {
-    symexp_list_t *l = symexp_list_create();
-    symexp_val_t *v = malloc(sizeof *v);
-    if (!v) {
-        exit(EXIT_FAILURE);
-    }
-    mpz_init_set_si(v->coef, coef);
-    v->var = (vars_t)var;
-    v->sqrt2_inv = 0;
-    symexp_list_insert_first(l, v);
-    return l;
+    mpz_t got, want;
+    mpz_init(got);
+    mpz_init_set_str(want, dec, 10);
+    symexp_coef_get(e, i, got);
+    bool eq = mpz_cmp(got, want) == 0;
+    mpz_clear(got);
+    mpz_clear(want);
+    return eq;
 }
 
 static void test_s_insert_and_growth(void)
 {
-    TEST_SECTION("htab: symbolic table grows and interns keys");
+    TEST_SECTION("symexp: the table grows and interns");
 
-    htab_t *t = htab_init(INITIAL_BUCKETS);
-    const int n = 120;                      /* well past the load bound */
-    symexp_list_t **keys = malloc((size_t)n * sizeof *keys);
+    symexp_htab_init(INITIAL_BUCKETS);
+    const int n = 1000;                     /* well past the load bound */
+    symexp_t **keys = malloc((size_t)n * sizeof *keys);
     TEST_ASSERT(keys != NULL);
 
     for (int i = 0; i < n; i++) {
-        keys[i] = make_expr((unsigned long)i, i + 1);
-        htab_s_lookup_add(t, keys[i]);
+        keys[i] = symexp_init((vars_t)i);
     }
-    TEST_ASSERT_MSG(t->size == (size_t)n, "one entry per distinct expression");
-    TEST_ASSERT_MSG(t->arr_size > INITIAL_BUCKETS, "the bucket array must have grown");
+    TEST_ASSERT_MSG(symexp_htab_count() == (size_t)n, "one entry per distinct expression");
 
-    /* An equal expression must intern to the key already in the table, not
-     * add a second entry - which is the whole point of this table. */
-    symexp_list_t *dup = make_expr(0, 1);
-    htab_s_key_t got = htab_s_lookup_add(t, dup);
-    TEST_ASSERT_MSG(t->size == (size_t)n, "an equal expression must not add an entry");
-    TEST_ASSERT_MSG(got == keys[0], "lookup must return the interned key");
-    symexp_list_del(dup);
+    /* An equal expression must be the pointer already in the table - after
+     * the table has grown, too: a lost entry would come back as a new one. */
+    bool same = true;
+    for (int i = 0; i < n; i++) {
+        same = same && symexp_init((vars_t)i) == keys[i];
+    }
+    TEST_ASSERT_MSG(same, "an equal expression is the same pointer");
+    TEST_ASSERT_MSG(symexp_htab_count() == (size_t)n, "an equal expression must not add an entry");
 
-    htab_s_free(t);
+    symexp_htab_clear();
+    TEST_ASSERT(symexp_htab_count() == 0);
+    TEST_ASSERT_MSG(symexp_init(3) != NULL && symexp_htab_count() == 1, "usable after clear");
+    symexp_htab_delete();
     free(keys);
 }
 
-static void test_s_remove(void)
+static void test_s_arithmetic(void)
 {
-    TEST_SECTION("htab: symbolic table reference counting");
+    TEST_SECTION("symexp: arithmetic, order and cancellation");
 
-    htab_t *t = htab_init(INITIAL_BUCKETS);
-    symexp_list_t *a = make_expr(1, 7);
-    symexp_list_t *b = make_expr(2, 9);
+    symexp_htab_init(INITIAL_BUCKETS);
+    symexp_t *v0 = symexp_init(0), *v1 = symexp_init(1), *v2 = symexp_init(2);
 
-    htab_s_key_t ka = htab_s_lookup_add(t, a);
-    htab_s_lookup_add(t, a);                /* second reference */
-    htab_s_lookup_add(t, b);
-    TEST_ASSERT(t->size == 2);
+    TEST_ASSERT(symexp_op(NULL, NULL, SYMEXP_ADD) == NULL);
+    TEST_ASSERT(symexp_op(NULL, NULL, SYMEXP_SUB) == NULL);
+    TEST_ASSERT(symexp_op(v0, NULL, SYMEXP_ADD) == v0);
+    TEST_ASSERT(symexp_op(v0, NULL, SYMEXP_SUB) == v0);
+    TEST_ASSERT(symexp_op(NULL, v0, SYMEXP_ADD) == v0);
 
-    /* Liveness is observed through interning rather than through t->size: an
-     * expression equal to one still in the table must come back as the same
-     * pointer, and one whose entry has been dropped must not. */
-    htab_s_lookup_remove(t, a);
-    symexp_list_t *probe1 = make_expr(1, 7);
-    TEST_ASSERT_MSG(htab_s_lookup_add(t, probe1) == ka,
-                    "an entry with references left must still intern to the same key");
-    symexp_list_del(probe1);
-    htab_s_lookup_remove(t, a);             /* undo the probe's reference */
+    symexp_t *neg = symexp_op(NULL, v0, SYMEXP_SUB);
+    TEST_ASSERT(neg != NULL && neg != v0 && neg->nterms == 1 && neg->terms[0].coef == -1);
+    TEST_ASSERT_MSG(symexp_op(v0, neg, SYMEXP_ADD) == NULL, "v0 + (-v0) is the zero expression");
+    TEST_ASSERT(symexp_op(v0, v0, SYMEXP_SUB) == NULL);
 
-    htab_s_lookup_remove(t, a);
-    symexp_list_t *probe2 = make_expr(1, 7);
-    TEST_ASSERT_MSG(htab_s_lookup_add(t, probe2) != ka,
-                    "the last release must drop the entry");
+    /* The terms are sorted by variable, whatever the order of the operands. */
+    symexp_t *s01 = symexp_op(v0, v1, SYMEXP_ADD);
+    TEST_ASSERT(s01 == symexp_op(v1, v0, SYMEXP_ADD));
+    TEST_ASSERT(s01->nterms == 2 && s01->terms[0].var == 0 && s01->terms[1].var == 1);
+    symexp_t *s012 = symexp_op(symexp_op(v2, v0, SYMEXP_ADD), v1, SYMEXP_ADD);
+    TEST_ASSERT(s012 == symexp_op(s01, v2, SYMEXP_ADD));
+    TEST_ASSERT(s012->nterms == 3 && s012->terms[1].var == 1);
+    TEST_ASSERT_MSG(symexp_op(s012, v1, SYMEXP_SUB) == symexp_op(v0, v2, SYMEXP_ADD),
+                    "a term in the middle cancels");
+    TEST_ASSERT(symexp_op(s01, v1, SYMEXP_SUB) == v0);
+    TEST_ASSERT(symexp_op(s01, v0, SYMEXP_SUB) == v1);
 
-    /* Removing something that is not there must be a no-op, not a crash. */
-    symexp_list_t *absent = make_expr(99, 1);
-    htab_s_lookup_remove(t, absent);
-    symexp_list_del(absent);
+    /* Expressions that differ only in a sign are different expressions. */
+    symexp_t *d01 = symexp_op(v0, v1, SYMEXP_SUB);
+    TEST_ASSERT(d01 != s01 && d01->terms[1].coef == -1);
+    TEST_ASSERT_MSG(d01->hash != s01->hash, "the sign is part of the hash");
 
-    /* Known quirk, pinned deliberately: htab_s_lookup_remove unlinks and frees
-     * the item but never decrements t->size, so the field over-counts after a
-     * removal. Since t->size drives the load-factor test in lookup_add, a
-     * table that saw removals resizes earlier and larger than it needs to.
-     *
-     * Nothing calls htab_s_lookup_remove today, so this is latent rather than
-     * active, and it is asserted as it behaves rather than as it should - the
-     * same treatment the CLI gaps got before issue #13. If the size accounting
-     * is fixed, this assertion should be inverted rather than deleted. */
-    size_t size_before = t->size;
-    symexp_list_t *c = make_expr(3, 5);
-    htab_s_lookup_add(t, c);
-    htab_s_lookup_remove(t, c);
-    TEST_ASSERT_MSG(t->size == size_before + 1,
-                    "remove does not decrement t->size (known: see the comment above)");
+    /* 1/√2: the same variable with another power is another term, after it. */
+    symexp_t *h0 = symexp_mul_sqrt2inv(v0);
+    TEST_ASSERT(symexp_mul_sqrt2inv(NULL) == NULL);
+    TEST_ASSERT(h0 != v0 && h0->nterms == 1 && h0->terms[0].sqrt2_inv == 1);
+    symexp_t *mix = symexp_op(h0, s01, SYMEXP_ADD);
+    TEST_ASSERT(mix->nterms == 3 && mix->terms[0].var == 0 && mix->terms[0].sqrt2_inv == 0
+                && mix->terms[1].var == 0 && mix->terms[1].sqrt2_inv == 1 && mix->terms[2].var == 1);
+    TEST_ASSERT(symexp_mul_sqrt2inv(s01) == symexp_op(h0, symexp_mul_sqrt2inv(v1), SYMEXP_ADD));
 
-    htab_s_free(t);
+    TEST_ASSERT(symexp_mul_c(NULL, 3) == NULL && symexp_mul_c(v0, 0) == NULL);
+    TEST_ASSERT(symexp_mul_c(v0, 1) == v0);
+    TEST_ASSERT(symexp_mul_c(s01, 2) == symexp_op(s01, s01, SYMEXP_ADD));
+
+    bool marked[3] = { false, true, false };
+    TEST_ASSERT(!symexp_is_first_var_marked(s01, marked) && symexp_is_first_var_marked(v1, marked));
+
+    symexp_htab_delete();
+}
+
+/* Coefficients past int64_t: the expression switches to mpz_t coefficients,
+ * and back as soon as they all fit again, so that equal expressions stay one
+ * pointer whichever way they were computed. */
+static void test_s_big_coefficients(void)
+{
+    TEST_SECTION("symexp: coefficients past int64_t and back");
+
+    symexp_htab_init(INITIAL_BUCKETS);
+    symexp_t *v0 = symexp_init(0), *v1 = symexp_init(1);
+
+    symexp_t *max = symexp_mul_c(v0, (unsigned long)INT32_MAX);        /* 2^31 - 1 */
+    max = symexp_mul_c(max, (unsigned long)INT32_MAX + 2);             /* 2^62 - 1 */
+    max = symexp_op(symexp_op(max, max, SYMEXP_ADD), v0, SYMEXP_ADD);  /* 2^63 - 1 */
+    TEST_ASSERT(!(max->flags & SYMEXP_F_BIG) && max->terms[0].coef == INT64_MAX);
+
+    /* addition overflows */
+    symexp_t *p63 = symexp_op(max, v0, SYMEXP_ADD);                    /* 2^63 */
+    TEST_ASSERT((p63->flags & SYMEXP_F_BIG) && coef_is(p63, 0, "9223372036854775808"));
+    TEST_ASSERT_MSG(symexp_op(v0, max, SYMEXP_ADD) == p63, "the same big expression is one pointer");
+    TEST_ASSERT_MSG(symexp_op(p63, v0, SYMEXP_SUB) == max, "back in range: the small expression");
+
+    /* -2^63 fits; negating it does not */
+    symexp_t *min = symexp_op(NULL, p63, SYMEXP_SUB);
+    TEST_ASSERT(!(min->flags & SYMEXP_F_BIG) && min->terms[0].coef == INT64_MIN);
+    TEST_ASSERT(symexp_op(NULL, min, SYMEXP_SUB) == p63);
+    TEST_ASSERT(symexp_op(v1, min, SYMEXP_SUB) == symexp_op(v1, p63, SYMEXP_ADD));
+    TEST_ASSERT_MSG(symexp_op(max, min, SYMEXP_SUB)->flags & SYMEXP_F_BIG, "subtraction overflows");
+    TEST_ASSERT(coef_is(symexp_op(max, min, SYMEXP_SUB), 0, "18446744073709551615"));
+    TEST_ASSERT(symexp_op(min, p63, SYMEXP_ADD) == NULL);
+
+    /* multiplication overflows; only one of two terms is out of range */
+    symexp_t *two = symexp_op(max, v1, SYMEXP_ADD);                    /* (2^63-1) v0 + v1 */
+    symexp_t *big = symexp_mul_c(two, 4);
+    TEST_ASSERT((big->flags & SYMEXP_F_BIG) && big->nterms == 2);
+    TEST_ASSERT(coef_is(big, 0, "36893488147419103228") && coef_is(big, 1, "4"));
+    TEST_ASSERT(symexp_op(symexp_op(two, two, SYMEXP_ADD), symexp_op(two, two, SYMEXP_ADD), SYMEXP_ADD) == big);
+    /* the big term cancels: what is left is small again */
+    symexp_t *rest = symexp_op(big, symexp_mul_c(max, 4), SYMEXP_SUB);
+    TEST_ASSERT(rest == symexp_mul_c(v1, 4) && !(rest->flags & SYMEXP_F_BIG));
+
+    /* sign and 1/√2 on a big expression */
+    symexp_t *nbig = symexp_op(NULL, big, SYMEXP_SUB);
+    TEST_ASSERT(nbig != big && coef_is(nbig, 0, "-36893488147419103228") && coef_is(nbig, 1, "-4"));
+    TEST_ASSERT_MSG(nbig->hash != big->hash, "the sign of a big coefficient is part of the hash");
+    TEST_ASSERT(symexp_op(big, nbig, SYMEXP_ADD) == NULL);
+    symexp_t *hbig = symexp_mul_sqrt2inv(big);
+    TEST_ASSERT((hbig->flags & SYMEXP_F_BIG) && hbig->terms[0].sqrt2_inv == 1
+                && coef_is(hbig, 0, "36893488147419103228"));
+    TEST_ASSERT(symexp_mul_sqrt2inv(big) == hbig);
+    TEST_ASSERT(symexp_op(hbig, big, SYMEXP_ADD)->nterms == 4);
+
+    symexp_htab_delete();
+}
+
+/* Random operations against a reference that keeps every coefficient as an
+ * mpz_t in a dense array indexed by (variable, power of 1/√2). Each result
+ * must have the reference's terms, in order, and equal references must be
+ * the same pointer. Multiplications push coefficients past int64_t. */
+enum { RV = 5, RS = 3, RSLOTS = RV * RS, RPOOL = 48, RSTEPS = 20000 };
+
+typedef struct { mpz_t c[RSLOTS]; symexp_t *e; } ref_t;
+
+static bool ref_matches(const ref_t *r)
+{
+    size_t k = 0;
+    mpz_t got;
+    mpz_init(got);
+    bool ok = true;
+    for (int s = 0; s < RSLOTS && ok; s++) {
+        if (mpz_sgn(r->c[s]) == 0) {
+            continue;
+        }
+        if (r->e == NULL || k >= r->e->nterms) {
+            ok = false;
+            break;
+        }
+        symexp_coef_get(r->e, k, got);
+        ok = r->e->terms[k].var == (uint32_t)(s / RS) && r->e->terms[k].sqrt2_inv == (uint32_t)(s % RS)
+             && mpz_cmp(got, r->c[s]) == 0;
+        bool fits = mpz_sizeinbase(r->c[s], 2) <= 63;
+        if (!(r->e->flags & SYMEXP_F_BIG)) {
+            ok = ok && fits;
+        }
+        k++;
+    }
+    ok = ok && ((r->e == NULL) ? k == 0 : k == r->e->nterms);
+    mpz_clear(got);
+    return ok;
+}
+
+static bool ref_equal(const ref_t *a, const ref_t *b)
+{
+    for (int s = 0; s < RSLOTS; s++) {
+        if (mpz_cmp(a->c[s], b->c[s]) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void test_s_random_against_reference(void)
+{
+    TEST_SECTION("symexp: random operations against an mpz reference");
+
+    symexp_htab_init(INITIAL_BUCKETS);
+    static ref_t pool[RPOOL];
+    for (int i = 0; i < RPOOL; i++) {
+        for (int s = 0; s < RSLOTS; s++) {
+            mpz_init(pool[i].c[s]);
+        }
+        mpz_set_ui(pool[i].c[(i % RV) * RS], 1);
+        pool[i].e = symexp_init((vars_t)(i % RV));
+    }
+
+    uint64_t rng = 12345;
+    bool terms_ok = true, interned_ok = true;
+    unsigned long bigs = 0;
+    for (int step = 0; step < RSTEPS && terms_ok && interned_ok; step++) {
+        rng = rng * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+        unsigned r = (unsigned)(rng >> 33);
+        ref_t *a = &pool[r % RPOOL], *b = &pool[(r / RPOOL) % RPOOL], *d = &pool[(r / (RPOOL * RPOOL)) % RPOOL];
+        unsigned kind = (r >> 20) % 16;
+        symexp_t *e;
+        mpz_t c[RSLOTS];
+        for (int s = 0; s < RSLOTS; s++) {
+            mpz_init(c[s]);
+        }
+        if (kind < 6) {                 /* a + b */
+            e = symexp_op(a->e, b->e, SYMEXP_ADD);
+            for (int s = 0; s < RSLOTS; s++) mpz_add(c[s], a->c[s], b->c[s]);
+        }
+        else if (kind < 12) {           /* a - b */
+            e = symexp_op(a->e, b->e, SYMEXP_SUB);
+            for (int s = 0; s < RSLOTS; s++) mpz_sub(c[s], a->c[s], b->c[s]);
+        }
+        else if (kind < 14) {           /* a * 2^31: past int64_t after three */
+            unsigned long m = 1UL << 31;
+            e = a->e ? symexp_mul_c(a->e, m) : NULL;
+            for (int s = 0; s < RSLOTS; s++) mpz_mul_ui(c[s], a->c[s], m);
+        }
+        else if (kind < 15) {           /* a / √2, where the powers stay below RS */
+            bool room = true;
+            for (int s = RS - 1; s < RSLOTS; s += RS) room = room && mpz_sgn(a->c[s]) == 0;
+            if (room) {
+                e = symexp_mul_sqrt2inv(a->e);
+                for (int s = 0; s < RSLOTS; s++) {
+                    if (s % RS) mpz_set(c[s], a->c[s - 1]);
+                }
+            }
+            else {
+                e = a->e;
+                for (int s = 0; s < RSLOTS; s++) mpz_set(c[s], a->c[s]);
+            }
+        }
+        else {                          /* back to a variable, so sizes stay mixed */
+            e = symexp_init((vars_t)(r % RV));
+            mpz_set_ui(c[(r % RV) * RS], 1);
+        }
+        for (int s = 0; s < RSLOTS; s++) {
+            mpz_swap(d->c[s], c[s]);
+            mpz_clear(c[s]);
+        }
+        d->e = e;
+        bigs += (e != NULL && (e->flags & SYMEXP_F_BIG));
+        terms_ok = ref_matches(d);
+        for (int i = 0; i < RPOOL && interned_ok; i++) {
+            interned_ok = (ref_equal(&pool[i], d) == (pool[i].e == d->e));
+        }
+    }
+    TEST_ASSERT_MSG(terms_ok, "every result has the reference's terms");
+    TEST_ASSERT_MSG(interned_ok, "equal expressions, and only those, are the same pointer");
+    TEST_ASSERT_MSG(bigs > 100, "the run must reach coefficients past int64_t");
+
+    for (int i = 0; i < RPOOL; i++) {
+        for (int s = 0; s < RSLOTS; s++) {
+            mpz_clear(pool[i].c[s]);
+        }
+    }
+    symexp_htab_delete();
 }
 
 int main(void)
@@ -284,7 +472,9 @@ int main(void)
     test_m_print_all();
     test_m_clear();
     test_s_insert_and_growth();
-    test_s_remove();
+    test_s_arithmetic();
+    test_s_big_coefficients();
+    test_s_random_against_reference();
 
     return test_report("test_unit_htab");
 }

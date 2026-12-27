@@ -792,11 +792,12 @@ test-sim-api:
 # ------------------------------------------------------------------------------
 # Hash table unit tests.
 #
-# htab_resize is static and fires from both lookup_add paths once the load
+# htab_resize is static and fires from htab_m_lookup_add once the load
 # factor passes AVG_LEN_MAX, but no suite ever put enough entries in a table to
-# reach it - htab.c sat at 70.4% line, 59.4% branch, with resize, m_clear and
-# s_lookup_remove never executed. The table needs no BDD package, so this links
-# against the ordinary doubles objects and runs in milliseconds.
+# reach it - htab.c sat at 70.4% line, 59.4% branch, with resize and m_clear
+# never executed. The table needs no BDD package, so this links against the
+# ordinary doubles objects and runs in milliseconds. The same binary tests the
+# symbolic expressions and their intern table (src/symexp.c).
 # ------------------------------------------------------------------------------
 TEST_HTAB_SRC := $(TEST_DIR)/test_unit_htab.c
 TEST_HTAB_BIN := $(BIN_DIR)/test_unit_htab

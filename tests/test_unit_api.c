@@ -12,7 +12,7 @@
 #include "terminal.h" /* CUSTOMFREE / freefun registration */
 #include "medusa_mem_track.h"
 #include "qparam.h"
-#include "symexp_list.h"
+#include "symexp.h"
 #include "norm_track.h"
 #include "sim.h"
 
@@ -1336,11 +1336,11 @@ static void test_get_terminal_value_null_safe_on_false(void) {
 
 /* -------------------------------------------------------------------------- */
 
-/* The list cursors stop at the end: next() on an exhausted cursor stays NULL
- * rather than walking off the list (each used to be a double assignment
- * without a sequence point in between). Copying an empty list gives NULL. */
+/* The list cursor stops at the end: next() on an exhausted cursor stays NULL
+ * rather than walking off the list (it used to be a double assignment
+ * without a sequence point in between). */
 static void test_list_cursors_and_empty_copy(void) {
-    TEST_SECTION("qparam/symexp lists: cursor past the end, empty copy");
+    TEST_SECTION("qparam list: cursor past the end");
 
     qparam_list_t *q = qparam_list_create();
     qparam_list_insert_first(q, 7);
@@ -1351,12 +1351,6 @@ static void test_list_cursors_and_empty_copy(void) {
     qparam_list_next(q);
     TEST_ASSERT(q->active == NULL);
     qparam_list_del(q);
-
-    symexp_list_t *e = symexp_list_create();
-    TEST_ASSERT(symexp_list_mkcpy(e) == NULL);
-    symexp_list_next(e);
-    TEST_ASSERT(e->active == NULL);
-    symexp_list_del(e);
 }
 
 /* An operation must be added to the dispatch in unary_apply_param together
