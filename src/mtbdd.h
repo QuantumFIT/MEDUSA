@@ -94,6 +94,9 @@ typedef leaf_scalar_t prob_t;
  */
 double get_coef(uint32_t first, uint32_t end, uint32_t target, const char *qubit_state);
 
+/// 2^k as a prob_t, exact while in the type's range
+prob_t prob_pow2(uint32_t k);
+
 /**
  * Computes the sum of all probabilities in the quantum state t.
  * For a perfectly normalized state this should equal 1.0.
