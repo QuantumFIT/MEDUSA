@@ -19,9 +19,9 @@ prob_t measure(qBDD *a, uint32_t xt, char *curr_state, int n)
         var_t = qBDD_getVar(*a);
     }
     /* the variables above the root: 0 .. var_t-1 */
-    prob_t skip_coef = get_coef(0, var_t, xt, curr_state);
+    uint32_t skipped = get_skip_count(0, var_t, xt, curr_state);
     prob_t prob = interface_prob_sum(*a, xt, curr_state, n);
-    prob = PROB_MUL(prob, skip_coef);
+    prob = prob_mul_pow2(prob, skipped);
     
     return prob;
 }
