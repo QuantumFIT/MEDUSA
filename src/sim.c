@@ -1064,6 +1064,19 @@ sim_status_t measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
     }
     uint64_t rng = seed;
 
+    /* The whole state must be in prob_t's range: an amplitude whose square
+     * underflows to 0 (f32/f64, and gmp, whose prob_t is a double) would
+     * otherwise be sampled as probability 0, with no error. The bounds are
+     * loose: they catch 0, infinity and NaN, not rounding drift. */
+    if (samples > 0) {
+        prob_t total = qBDD_total_prob(circ, n);
+        if (!(PROB_LE(PROB_FROM_D(0.5), total) && PROB_LE(total, PROB_FROM_D(2.0)))) {
+            out->n = 0;
+            out->v = NULL;
+            return SIM_ERR_RANGE;
+        }
+    }
+
     /* n^3 - 1 buckets, as ever (the order the outcomes come out in follows
      * it), but at least one - a single qubit gave 0, and the bucket index a
      * division by zero - and at most 2^20, where n^3 would overflow. */

@@ -137,10 +137,11 @@ typedef struct sim_samples {
  * @param n number of qubits (and classical bits)
  * @param qubit_of_bit for each classical bit, the qubit last measured into it, or Q_NOT_MEASURED
  * @param out filled with the outcomes; its previous contents are not freed
- * @return SIM_OK, or SIM_ERR_RANGE (out empty) when a qubit's probability is
- *         not a number in [0, 1]: the circuit is beyond the leaf type's
- *         range, e.g. more than about 1000 qubits in superposition with
- *         f32/f64/gmp, whose probabilities are doubles (or floats)
+ * @return SIM_OK, or SIM_ERR_RANGE (out empty) when the probabilities are
+ *         beyond prob_t's range: the total is far from 1 (0 when the
+ *         squared amplitudes underflow, e.g. more than about 1074 qubits in
+ *         superposition with f64/gmp, whose prob_t is a double), or a
+ *         qubit's probability is not a number in [0, 1]
  */
 sim_status_t measure_all(unsigned long samples, uint64_t seed, qBDD circ, int n,
                  const int *qubit_of_bit, sim_samples_t *out);

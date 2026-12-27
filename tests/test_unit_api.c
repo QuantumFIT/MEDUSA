@@ -1408,12 +1408,12 @@ static void test_unary_apply_param_without_converter(void) {
     TEST_ASSERT(n > 0 && strstr(msg, "no converter for this operation") != NULL);
 }
 
-/* #91: qBDD_total_prob's path counts are powers of two in prob_t; they were
- * uint64_t shifts, undefined from 64 skipped variables on. get_coef (a prob_t
- * since #92, a double before) is checked past the 32 skips where its old int
- * shift broke. */
+/* #91: qBDD_total_prob's path counts were uint64_t shifts, undefined from 64
+ * skipped variables on; they are counts now, applied with prob_mul_pow2.
+ * get_skip_count (get_coef, a double factor, before #92) is checked past the
+ * 32 skips where its old int shift broke. */
 static void test_prob_pow2_and_total_prob_past_64(void) {
-    TEST_SECTION("prob_pow2 / get_coef / total_prob past 64 skipped variables");
+    TEST_SECTION("prob_pow2 / get_skip_count / total_prob past 64 skipped variables");
 
     TEST_ASSERT(PROB_TO_D(prob_pow2(0)) == 1.0);
     TEST_ASSERT(PROB_TO_D(prob_pow2(1)) == 2.0);
@@ -1423,12 +1423,22 @@ static void test_prob_pow2_and_total_prob_past_64(void) {
     char st[41];
     memset(st, NOT_MEASURED_CHAR, 40);
     st[40] = '\0';
-    /* variables 0..39 skipped, target 39 counted once: 2^39 */
-    TEST_ASSERT_NEAR(PROB_TO_D(get_coef(0, 40, 39, st)) / ldexp(1.0, 39), 1.0, 0.0);
-    /* the same with target 0: 2^39 */
-    TEST_ASSERT_NEAR(PROB_TO_D(get_coef(0, 40, 0, st)) / ldexp(1.0, 39), 1.0, 0.0);
+    /* variables 0..39 skipped, the target 39 not counted: 39 */
+    TEST_ASSERT(get_skip_count(0, 40, 39, st) == 39);
+    /* the same with target 0 */
+    TEST_ASSERT(get_skip_count(0, 40, 0, st) == 39);
     st[5] = '1';   /* a measured qubit before the target is not a skip */
-    TEST_ASSERT_NEAR(PROB_TO_D(get_coef(0, 40, 39, st)) / ldexp(1.0, 38), 1.0, 0.0);
+    TEST_ASSERT(get_skip_count(0, 40, 39, st) == 38);
+    /* prob_mul_pow2 in steps of 2^64: exact, and in range where 2^k is not */
+    TEST_ASSERT(PROB_EQ(prob_mul_pow2(PROB_ONE, 70), prob_pow2(70)));
+    TEST_ASSERT(PROB_EQ(prob_mul_pow2(PROB_FROM_I(3), 0), PROB_FROM_I(3)));
+    TEST_ASSERT(PROB_EQ(prob_mul_pow2(prob_pow2(64), 64), prob_pow2(128)));
+    {   /* 2^-140 * 2^141 = 2, also on f32, whose 2^141 is infinite (and
+         * 2^-140 subnormal, but exact) */
+        prob_t tiny = PROB_ONE;
+        for (int i = 0; i < 140; i++) tiny = PROB_DIV(tiny, PROB_FROM_I(2));
+        TEST_ASSERT(PROB_EQ(prob_mul_pow2(tiny, 141), PROB_FROM_I(2)));
+    }
 
     /* A 70-qubit uniform state is one terminal with |amp|^2 = 2^-70 below 2^70
      * equal paths: the total is 1 (it was 2^-70 * 2^6). */
@@ -1442,44 +1452,42 @@ static void test_prob_pow2_and_total_prob_past_64(void) {
     freePackage();
 }
 
-/* s-jobra on #76: get_coef was a double, so the factor for 1024 or more
- * skipped unmeasured qubits was infinite even where prob_t (f80, f128) holds
- * it. A 1100-qubit uniform state, built as one terminal (|amp|^2 = 2^-1100;
- * the gates would snap such an amplitude to zero, below LEAF_ABS_EPS):
- * - prob_t wider than double: q[0] is 1 with probability 1/2, and sampling
- *   gives both outcomes;
- * - f32/f64: 2^-1100 underflows and the factor overflows, so the probability
- *   is NaN; measure_all returns SIM_ERR_RANGE (it aborted on an assert, or,
- *   with NDEBUG, sampled from NaN). */
-static void test_measure_past_1023_skipped(void) {
-    TEST_SECTION("get_coef / measure / measure_all past 1023 skipped qubits");
-    enum { N = 1100 };
-    /* prob_t holds 2^1100 exactly when it is wider than double */
-    bool wide = !PROB_EQ(prob_pow2(N), prob_pow2(N + 1));
-
-    static char st[N + 1];
-    memset(st, NOT_MEASURED_CHAR, N);
+/* s-jobra on #76, CodeRabbit on #92: the factor 2^k for k skipped unmeasured
+ * qubits overflows (a double from k = 1024) where the probability it scales
+ * is in range. A uniform state on N qubits, built as one terminal with
+ * |amp|^2 = 2^-N (the gates would snap such an amplitude to zero, below
+ * LEAF_ABS_EPS):
+ * - where prob_t holds 2^-N (N = 1040 on f64; 1100 on f80/f128): the total
+ *   is 1, q[0] is 1 with probability 1/2, and sampling gives both outcomes.
+ *   With 2^k formed first, 1040 on f64 gave inf; and a double factor did on
+ *   f80/f128;
+ * - where 2^-N underflows (f32; f64 at 1100): measure_all returns
+ *   SIM_ERR_RANGE. It aborted on an assert, or with NDEBUG sampled from NaN;
+ *   with the factor in range, it would sample probability 0. */
+static void measure_uniform(int N) {
+    static char st[1101];
+    static int bits[1100];
+    if (N > 1100) abort();
+    memset(st, NOT_MEASURED_CHAR, (size_t)N);
     st[N] = '\0';
-    prob_t c = get_coef(0, N, 0, st);                 /* 2^1099 */
-    TEST_ASSERT(PROB_EQ(c, prob_pow2(N - 1)));
-    if (wide)   /* c / 2^1098 == 2; with a double factor, inf */
-        TEST_ASSERT(PROB_EQ(PROB_DIV(c, prob_pow2(N - 2)), PROB_FROM_I(2)));
+    TEST_ASSERT(get_skip_count(0, (uint32_t)N, 0, st) == (uint32_t)N - 1);
 
     setup_pkg();
-    /* |amp|^2 = 2^-1100: amp = 2^-550, a double; squared in prob_t */
-    LEAF_TYPE *amp = heap_leaf(ldexp(1.0, -550), 0.0);
+    /* |amp|^2 = 2^-N: amp = 2^-N/2, a double; squared in prob_t */
+    LEAF_TYPE *amp = heap_leaf(ldexp(1.0, -N / 2), 0.0);
     qBDD t = qBDD_maketerminal(qBDD_classicLType(), amp);
     qBDD_protect(t);
-    prob_t p = measure(&t, 0, st, N);
-    if (wide)
-        TEST_ASSERT_NEAR(PROB_TO_D(p), 0.5, 1e-12);
+    bool fits = !PROB_EQ(qBDD_calculateProb(t), PROB_ZERO);
+    if (fits) {
+        TEST_ASSERT_NEAR(PROB_TO_D(qBDD_total_prob(t, N)), 1.0, 1e-12);
+        TEST_ASSERT_NEAR(PROB_TO_D(measure(&t, 0, st, N)), 0.5, 1e-12);
+    }
 
-    static int bits[N];
     for (int b = 0; b < N; b++) bits[b] = Q_NOT_MEASURED;
     bits[0] = 0;
     sim_samples_t s = { (sim_sample_t *)1, 7 };       /* overwritten either way */
     sim_status_t got = measure_all(200, 1, t, N, bits, &s);
-    if (wide) {
+    if (fits) {
         TEST_ASSERT(got == SIM_OK && s.n == 2);
         unsigned long total = 0;
         for (size_t k = 0; k < s.n; k++) {
@@ -1493,6 +1501,12 @@ static void test_measure_past_1023_skipped(void) {
     }
     qBDD_unprotect(t);
     freePackage();
+}
+
+static void test_measure_past_1023_skipped(void) {
+    TEST_SECTION("total_prob / measure / measure_all past 1023 skipped qubits");
+    measure_uniform(1040);
+    measure_uniform(1100);
 }
 
 /* #91: max_dev is reset per norm-tracking run, not carried over from the last. */

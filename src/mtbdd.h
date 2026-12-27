@@ -83,20 +83,24 @@ typedef leaf_scalar_t prob_t;
 
 
 /**
- * The factor for the variables first .. end-1, which a path in the diagram
- * skips: 2 for each one not yet measured (both of its values lead to the same
- * leaf, and both count), 1 for a measured one and for the target. Exact
- * (prob_pow2) while 2^k is in prob_t's range; infinite past it.
+ * The number of the variables first .. end-1, which a path in the diagram
+ * skips, that double the paths: each one not yet measured (both of its values
+ * lead to the same leaf, and both count), but not a measured one nor the
+ * target. Apply it with prob_mul_pow2: the factor 2^k can overflow where the
+ * probability it scales is in range.
  *
  * @param first the first skipped variable
  * @param end the variable of the next node (or n for a terminal)
- * @param target the qubit being measured, counted as 1
+ * @param target the qubit being measured, not counted
  * @param qubit_state per qubit: '0', '1', or NOT_MEASURED_CHAR
  */
-prob_t get_coef(uint32_t first, uint32_t end, uint32_t target, const char *qubit_state);
+uint32_t get_skip_count(uint32_t first, uint32_t end, uint32_t target, const char *qubit_state);
 
 /// 2^k as a prob_t, exact while in the type's range
 prob_t prob_pow2(uint32_t k);
+
+/// p * 2^k without forming 2^k: no overflow while the product is in range
+prob_t prob_mul_pow2(prob_t p, uint32_t k);
 
 /**
  * Computes the sum of all probabilities in the quantum state t.
