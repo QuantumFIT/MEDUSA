@@ -31,6 +31,14 @@ void* my_malloc(size_t size) {
     return p;
 }
 
+void* my_calloc(size_t count, size_t size) {
+    void *p = calloc(count, size);
+    if (p == NULL) {
+        error_exit("Bad memory allocation.\n");
+    }
+    return p;
+}
+
 void* my_realloc(void *p, size_t size) {
     void *p_new = realloc(p, size);
     if (p_new == NULL) {

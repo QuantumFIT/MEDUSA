@@ -23,8 +23,7 @@ rdata_t* rdata_create(vmap_t *vm)
     rd->ref->first = NULL;
     rd->ref->count = 0;
     rd->ref->mask = REF_BUCKETS_INIT - 1;
-    rd->ref->buckets = my_malloc(sizeof(ref_elem_t *) * REF_BUCKETS_INIT);
-    memset(rd->ref->buckets, 0, sizeof(ref_elem_t *) * REF_BUCKETS_INIT);
+    rd->ref->buckets = my_calloc(REF_BUCKETS_INIT, sizeof(ref_elem_t *));
 
     rd->upd = my_malloc(sizeof(upd_list_t));
     rd->upd->size = vm->msize;
@@ -76,15 +75,15 @@ static void ref_grow(rdata_t *rd)
 {
     ref_list_t *ref = rd->ref;
     size_t n = (ref->mask + 1) * 2;
-    free(ref->buckets);
-    ref->buckets = my_malloc(sizeof(ref_elem_t *) * n);
-    memset(ref->buckets, 0, sizeof(ref_elem_t *) * n);
-    ref->mask = n - 1;
+    ref_elem_t **nb = my_calloc(n, sizeof(ref_elem_t *));
     for (ref_elem_t *e = ref->first; e != NULL; e = e->next) {
-        size_t idx = ref_hash(e->old, rd->upd->arr[e->new_elem]) & ref->mask;
-        e->hnext = ref->buckets[idx];
-        ref->buckets[idx] = e;
+        size_t idx = ref_hash(e->old, rd->upd->arr[e->new_elem]) & (n - 1);
+        e->hnext = nb[idx];
+        nb[idx] = e;
     }
+    free(ref->buckets);
+    ref->buckets = nb;
+    ref->mask = n - 1;
 }
 
 /**

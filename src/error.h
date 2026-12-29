@@ -22,6 +22,11 @@ void error_exit(const char *error, ...);
 void* my_malloc(size_t size);
 
 /**
+ * Custom calloc function including error handling (the memory is zeroed).
+ */
+void* my_calloc(size_t count, size_t size);
+
+/**
  * Custom realloc function including error handling.
  */
 void* my_realloc(void *p, size_t size);

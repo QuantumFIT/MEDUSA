@@ -176,8 +176,7 @@ static void expr_free(symexp_t *e)
 static void tab_grow(void)
 {
     size_t n = (tab.mask + 1) * 2;
-    symexp_t **nb = my_malloc(n * sizeof(symexp_t *));
-    memset(nb, 0, n * sizeof(symexp_t *));
+    symexp_t **nb = my_calloc(n, sizeof(symexp_t *));
     for (size_t b = 0; b <= tab.mask; b++) {
         symexp_t *e = tab.buckets[b];
         while (e != NULL) {
@@ -218,7 +217,7 @@ static symexp_t *intern_small(const symexp_term_t *t, size_t n)
     e->hash = h;
     e->nterms = (uint32_t)n;
     e->flags = 0;
-    memcpy(e->terms, t, n * sizeof(symexp_term_t));
+    memcpy(e->terms, t, n * sizeof(symexp_term_t));  // Flawfinder: ignore // nosemgrep (e has room for n terms)
     tab_insert(e);
     return e;
 }
@@ -261,7 +260,7 @@ static symexp_t *intern_big(symexp_term_t *t, mpz_t *c, size_t n)
     e->hash = h;
     e->nterms = (uint32_t)n;
     e->flags = SYMEXP_F_BIG;
-    memcpy(e->terms, t, n * sizeof(symexp_term_t));
+    memcpy(e->terms, t, n * sizeof(symexp_term_t));  // Flawfinder: ignore // nosemgrep (e has room for n terms)
     mpz_t *ec = big_coefs(e);
     for (size_t i = 0; i < n; i++) {
         mpz_init_set(ec[i], c[i]);
@@ -276,8 +275,7 @@ void symexp_htab_init(size_t size)
     while (n < size) {
         n *= 2;
     }
-    tab.buckets = my_malloc(n * sizeof(symexp_t *));
-    memset(tab.buckets, 0, n * sizeof(symexp_t *));
+    tab.buckets = my_calloc(n, sizeof(symexp_t *));
     tab.mask = n - 1;
     tab.count = 0;
 }
@@ -339,7 +337,7 @@ symexp_t* symexp_mul_c(symexp_t *a, unsigned long c)
     }
     size_t n = a->nterms;
     scr_reserve(n);
-    memcpy(scr_terms, a->terms, n * sizeof(symexp_term_t));
+    memcpy(scr_terms, a->terms, n * sizeof(symexp_term_t));  // Flawfinder: ignore // nosemgrep (scr_reserve(n) above)
     if (!is_big(a) && c <= (unsigned long)INT64_MAX) {
         size_t i = 0;
         while (i < n && !__builtin_mul_overflow(a->terms[i].coef, (int64_t)c, &scr_terms[i].coef)) {
