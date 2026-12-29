@@ -1,7 +1,8 @@
 /**
  * Unit tests for the hash table (src/htab.c), for the symbolic expressions
- * with their intern table (src/symexp.c) and for the terminal mapping of the
- * symbolic loop (src/mtbdd_symb_map.c).
+ * with their intern table (src/symexp.c), for the terminal mapping of the
+ * symbolic loop (src/mtbdd_symb_map.c) and for the split lookup of refine
+ * (refine_var_check in src/symb_utils.c).
  *
  * htab.c sat at 70.4% line and 59.4% branch with htab_resize and htab_m_clear
  * never executed, because the suites that use a table only ever put a handful
@@ -26,6 +27,9 @@
 #include "htab.h"
 #include "symexp.h"
 #include "mtbdd_symb_map.h"
+#include "symb_utils.h"
+
+#include <limits.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -204,6 +208,11 @@ static void test_s_insert_and_growth(void)
 {
     TEST_SECTION("symexp: the table grows and interns");
 
+    /* Clearing or deleting a table that was never set up must do nothing. */
+    symexp_htab_clear();
+    symexp_htab_delete();
+    TEST_ASSERT_MSG(symexp_htab_count() == 0, "clear and delete before init are harmless");
+
     symexp_htab_init(INITIAL_BUCKETS);
     const int n = 1000;                     /* well past the load bound */
     symexp_t **keys = malloc((size_t)n * sizeof *keys);
@@ -227,6 +236,8 @@ static void test_s_insert_and_growth(void)
     TEST_ASSERT(symexp_htab_count() == 0);
     TEST_ASSERT_MSG(symexp_init(3) != NULL && symexp_htab_count() == 1, "usable after clear");
     symexp_htab_delete();
+    symexp_htab_delete();
+    TEST_ASSERT_MSG(symexp_htab_count() == 0, "a second delete is harmless");
     free(keys);
 }
 
@@ -312,6 +323,13 @@ static void test_s_big_coefficients(void)
     TEST_ASSERT(symexp_op(v1, min, SYMEXP_SUB) == symexp_op(v1, p63, SYMEXP_ADD));
     TEST_ASSERT_MSG(symexp_op(max, min, SYMEXP_SUB)->flags & SYMEXP_F_BIG, "subtraction overflows");
     TEST_ASSERT(coef_is(symexp_op(max, min, SYMEXP_SUB), 0, "18446744073709551615"));
+#if ULONG_MAX > INT64_MAX
+    /* A multiplier past int64_t (unsigned long is 64-bit here) takes the mpz_t
+     * path straight away, and gives the pointer the subtraction gave. */
+    symexp_t *umax = symexp_mul_c(v0, ULONG_MAX);
+    TEST_ASSERT((umax->flags & SYMEXP_F_BIG) && coef_is(umax, 0, "18446744073709551615"));
+    TEST_ASSERT_MSG(umax == symexp_op(max, min, SYMEXP_SUB), "2^64 - 1 is one pointer either way");
+#endif
     TEST_ASSERT(symexp_op(min, p63, SYMEXP_ADD) == NULL);
 
     /* multiplication overflows; only one of two terms is out of range */
@@ -494,6 +512,82 @@ static void test_vmap_lookup_and_growth(void)
     vmap_delete(vm);
 }
 
+/* ===================== refine: splitting variables ======================== */
+
+/* refine_var_check gives a variable its update, or - when the variable already
+ * has a different one - the variable split off for that update. An update that
+ * was seen before must give the split made for it and not a new one; that
+ * lookup goes through hash buckets, which grow with the number of splits. */
+static void test_refine_var_check(void)
+{
+    TEST_SECTION("refine: an update seen before finds its split");
+
+    symexp_htab_init(INITIAL_BUCKETS);
+    const vars_t nvars = 64;
+    vmap_t *vm;
+    vmap_init(&vm, nvars);
+    for (vars_t i = 0; i < nvars; i++) {
+        init_generic(vm->map[i]);           /* a split copies its variable's value */
+    }
+    vm->next_var = nvars;
+    rdata_t *rd = rdata_create(vm);
+
+    symexp_t *e0 = symexp_init(0), *e1 = symexp_init(1);
+
+    TEST_ASSERT_MSG(refine_var_check(0, e0, rd) == 0, "the first update stays on the variable");
+    TEST_ASSERT_MSG(refine_var_check(0, e0, rd) == 0, "the same update again, too");
+    TEST_ASSERT_MSG(refine_var_check(0, e1, rd) == nvars, "another update splits off a new variable");
+    TEST_ASSERT_MSG(refine_var_check(0, e1, rd) == nvars, "and finds that split the next time");
+    TEST_ASSERT(rd->ref->count == 1 && vm->next_var == nvars + 1);
+
+    /* The zero expression (NULL) is an update like any other. */
+    TEST_ASSERT(refine_var_check(1, NULL, rd) == 1 && refine_var_check(1, NULL, rd) == 1);
+    TEST_ASSERT(refine_var_check(1, e0, rd) == nvars + 1);
+    TEST_ASSERT(refine_var_check(0, NULL, rd) == nvars + 2 && refine_var_check(0, NULL, rd) == nvars + 2);
+    /* The same update on another variable is another split. */
+    TEST_ASSERT(refine_var_check(1, e1, rd) == nvars + 3 && refine_var_check(0, e1, rd) == nvars);
+
+    /* The same update on many variables: each is its own split, although
+     * several of them share a bucket (56 splits in 64 buckets). */
+    bool own = true;
+    for (vars_t v = 8; v < nvars; v++) {
+        own = own && refine_var_check(v, e0, rd) == v;
+        own = own && refine_var_check(v, e1, rd) == nvars + 4 + (v - 8);
+    }
+    for (vars_t v = 8; v < nvars; v++) {
+        own = own && refine_var_check(v, e1, rd) == nvars + 4 + (v - 8);
+    }
+    TEST_ASSERT_MSG(own, "a split belongs to its variable, not only to its update");
+
+    /* Enough splits of one variable for the buckets (64 at first) and the
+     * update array to grow several times. */
+    enum { N = 500 };
+    static vars_t got[N];
+    const vars_t first = vm->next_var;
+    bool fresh = true;
+    for (int i = 0; i < N; i++) {
+        got[i] = refine_var_check(2, symexp_init((vars_t)(100 + i)), rd);
+        /* the very first update stays on variable 2 itself */
+        fresh = fresh && got[i] == (i == 0 ? 2 : first + (vars_t)(i - 1));
+    }
+    TEST_ASSERT_MSG(fresh, "each new update gets the next new variable");
+    const size_t splits = rd->ref->count;
+    TEST_ASSERT(splits == 4 + 56 + N - 1 && rd->ref->mask + 1 > 64);
+
+    bool same = true;
+    for (int i = 0; i < N; i++) {
+        same = same && refine_var_check(2, symexp_init((vars_t)(100 + i)), rd) == got[i];
+    }
+    TEST_ASSERT_MSG(same, "every update finds its split after the buckets grew");
+    TEST_ASSERT_MSG(rd->ref->count == splits && vm->next_var == first + N - 1,
+                    "a lookup must not add a split");
+    TEST_ASSERT(refine_var_check(0, e1, rd) == nvars && refine_var_check(0, NULL, rd) == nvars + 2);
+
+    rdata_delete(rd);
+    vmap_delete(vm);
+    symexp_htab_delete();
+}
+
 int main(void)
 {
     printf("MEDUSA hash table unit tests\n");
@@ -508,6 +602,7 @@ int main(void)
     test_s_big_coefficients();
     test_s_random_against_reference();
     test_vmap_lookup_and_growth();
+    test_refine_var_check();
 
     return test_report("test_unit_htab");
 }
