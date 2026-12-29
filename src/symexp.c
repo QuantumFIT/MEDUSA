@@ -493,7 +493,7 @@ symexp_t* symexp_op(symexp_t *a, symexp_t *b, symexp_op_t op)
 
 bool symexp_is_first_var_marked(const symexp_t *e, const bool *is_zero)
 {
-    return e->nterms > 0 && is_zero[e->terms[0].var];
+    return is_zero[e->terms[0].var];   /* an expression has at least one term */
 }
 
 /* end of "symexp.c" */
