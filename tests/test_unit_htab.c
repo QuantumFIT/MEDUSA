@@ -381,7 +381,11 @@ static bool ref_matches(const ref_t *r)
         symexp_coef_get(r->e, k, got);
         ok = r->e->terms[k].var == (uint32_t)(s / RS) && r->e->terms[k].sqrt2_inv == (uint32_t)(s % RS)
              && mpz_cmp(got, r->c[s]) == 0;
-        bool fits = mpz_sizeinbase(r->c[s], 2) <= 63;
+        /* fits int64_t: at most 63 bits, or exactly -2^63 (64 bits, negative,
+         * lowest set bit 63) */
+        bool fits = mpz_sizeinbase(r->c[s], 2) <= 63
+                    || (mpz_sizeinbase(r->c[s], 2) == 64 && mpz_sgn(r->c[s]) < 0
+                        && mpz_scan1(r->c[s], 0) == 63);
         if (!(r->e->flags & SYMEXP_F_BIG)) {
             ok = ok && fits;
         }
