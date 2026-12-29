@@ -1,6 +1,7 @@
 /**
- * Unit tests for the hash table (src/htab.c) and for the symbolic expressions
- * with their intern table (src/symexp.c).
+ * Unit tests for the hash table (src/htab.c), for the symbolic expressions
+ * with their intern table (src/symexp.c) and for the terminal mapping of the
+ * symbolic loop (src/mtbdd_symb_map.c).
  *
  * htab.c sat at 70.4% line and 59.4% branch with htab_resize and htab_m_clear
  * never executed, because the suites that use a table only ever put a handful
@@ -18,11 +19,13 @@
  * mislinked an entry, the second pass creates it again and size grows. The
  * symbolic table is checked the same way.
  *
- * Neither table needs a BDD package.
+ * None of the tables needs a BDD package (the terminal mapping only stores
+ * the handles).
  */
 #include "test_harness.h"
 #include "htab.h"
 #include "symexp.h"
+#include "mtbdd_symb_map.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -462,6 +465,35 @@ static void test_s_random_against_reference(void)
     symexp_htab_delete();
 }
 
+/* ===================== terminal mapping (vmap) ============================ */
+
+static void test_vmap_lookup_and_growth(void)
+{
+    TEST_SECTION("vmap: the terminal mapping grows and keeps every entry");
+
+    vmap_t *vm;
+    vmap_init(&vm, 4);
+    const uint64_t n = 1000;                /* well past the load bound */
+    TEST_ASSERT_MSG(vmap_lookup(vm, (qBDD)5) == (qBDD)0, "an empty mapping finds nothing");
+
+    /* Keys in steps of 64 land in one bucket under a mask of the low bits. */
+    for (uint64_t i = 1; i <= n; i++) {
+        vmap_insert(vm, (qBDD)(i * 64), (qBDD)(i + 7));
+    }
+    TEST_ASSERT_MSG(vm->count == n, "one entry per inserted terminal");
+
+    bool found = true;
+    bool absent = true;
+    for (uint64_t i = 1; i <= n; i++) {
+        found = found && vmap_lookup(vm, (qBDD)(i * 64)) == (qBDD)(i + 7);
+        absent = absent && vmap_lookup(vm, (qBDD)(i * 64 + 1)) == (qBDD)0;
+    }
+    TEST_ASSERT_MSG(found, "every terminal maps to what was inserted, after growth too");
+    TEST_ASSERT_MSG(absent, "a terminal that was not inserted is not found");
+
+    vmap_delete(vm);
+}
+
 int main(void)
 {
     printf("MEDUSA hash table unit tests\n");
@@ -475,6 +507,7 @@ int main(void)
     test_s_arithmetic();
     test_s_big_coefficients();
     test_s_random_against_reference();
+    test_vmap_lookup_and_growth();
 
     return test_report("test_unit_htab");
 }

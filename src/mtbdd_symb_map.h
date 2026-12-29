@@ -12,6 +12,7 @@
 typedef struct mapping_entry {
     qBDD original;
     qBDD mapped;
+    /// next entry in the same hash bucket
     struct mapping_entry *next;
 } mapping_entry_t;
 
@@ -22,8 +23,12 @@ typedef struct vmap {
     size_t msize; 
     /// next variable index to be assigned
     vars_t next_var;
-    /// mapping of original terminals to symbolic ones
-    mapping_entry_t *mappings; 
+    /// mapping of original terminals to symbolic ones: a hash table keyed by
+    /// the original terminal, with mask + 1 (a power of two) buckets
+    mapping_entry_t **buckets;
+    size_t mask;
+    /// number of entries in the mapping
+    size_t count;
 } vmap_t;
 
 /**
@@ -52,7 +57,7 @@ void vmap_delete(vmap_t *vm);
 qBDD vmap_lookup(vmap_t *m, qBDD a);
 
 /**
- * Adds an entry to singly-linked list of mappings.
+ * Adds a mapping original - symbolic terminal (orig must not be mapped yet).
  */
 void vmap_insert(vmap_t *m, qBDD orig, qBDD mapped);
 
