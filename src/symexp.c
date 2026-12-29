@@ -21,6 +21,10 @@ static struct {
     size_t count;         /// number of expressions
 } tab;
 
+/* ANDed into every hash: all ones, except in the tests that force different
+ * expressions onto one hash (symexp_htab_test_hash_mask). */
+static uint64_t hash_mask = UINT64_MAX;
+
 /* Scratch for the result of an operation: terms, and for the big path their
  * coefficients. Both only grow; the mpz_t stay initialized for reuse. */
 static symexp_term_t *scr_terms;
@@ -206,7 +210,7 @@ static void tab_insert(symexp_t *e)
 /// Interns the n (> 0) scratch-or-other terms t, which have int64_t coefficients
 static symexp_t *intern_small(const symexp_term_t *t, size_t n)
 {
-    uint64_t h = hash_small(t, n);
+    uint64_t h = hash_small(t, n) & hash_mask;
     for (symexp_t *e = tab.buckets[h & tab.mask]; e != NULL; e = e->next) {
         if (e->hash == h && e->nterms == n && !is_big(e)
             && memcmp(e->terms, t, n * sizeof(symexp_term_t)) == 0) {
@@ -242,7 +246,7 @@ static symexp_t *intern_big(symexp_term_t *t, mpz_t *c, size_t n)
         t[i].coef = 0;
     }
 
-    uint64_t h = hash_big(t, c, n);
+    uint64_t h = hash_big(t, c, n) & hash_mask;
     for (symexp_t *e = tab.buckets[h & tab.mask]; e != NULL; e = e->next) {
         if (e->hash == h && e->nterms == n && is_big(e)
             && memcmp(e->terms, t, n * sizeof(symexp_term_t)) == 0) {
@@ -278,6 +282,11 @@ void symexp_htab_init(size_t size)
     tab.buckets = my_calloc(n, sizeof(symexp_t *));
     tab.mask = n - 1;
     tab.count = 0;
+}
+
+void symexp_htab_test_hash_mask(uint64_t mask)
+{
+    hash_mask = mask;
 }
 
 void symexp_htab_clear(void)

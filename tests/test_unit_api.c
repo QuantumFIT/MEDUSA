@@ -15,6 +15,7 @@
 #include "symexp.h"
 #include "norm_track.h"
 #include "sim.h"
+#include "error.h"
 
 #include <stdint.h>
 #include <sys/types.h>
@@ -1370,6 +1371,41 @@ static int under_valgrind(void) {
     return p && strstr(p, "vgpreload") != NULL;
 }
 
+/* my_malloc, my_calloc and my_realloc must report a failed allocation and
+ * exit(1) instead of returning NULL. A request for nearly the whole address
+ * space fails without any memory limit set up. kind: 0 malloc, 1 calloc,
+ * 2 realloc. */
+static bool alloc_failure_exits(int kind) {
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (freopen("/dev/null", "w", stderr) == NULL) { /* keep going */ }
+        volatile size_t huge = SIZE_MAX / 2;    /* volatile: not a constant the compiler rejects */
+        void *p = kind == 0 ? my_malloc(huge)
+                : kind == 1 ? my_calloc(huge, 2)
+                            : my_realloc(NULL, huge);
+        /* The pointer goes to a volatile: with link-time optimisation the
+         * compiler otherwise drops an allocation whose result is unused. */
+        static void *volatile sink;
+        sink = p;
+        _exit(sink == NULL ? 3 : 0); /* not reached if the failure is reported */
+    }
+    int status = 0;
+    return pid > 0 && waitpid(pid, &status, 0) == pid
+           && WIFEXITED(status) && WEXITSTATUS(status) == 1;
+}
+
+static void test_alloc_failure_exits(void) {
+    TEST_SECTION("my_malloc, my_calloc, my_realloc: a failed allocation exits");
+    if (under_valgrind()) {
+        printf("  (skipped under valgrind)\n");
+        return;
+    }
+    TEST_ASSERT_MSG(alloc_failure_exits(0), "my_malloc must exit(1)");
+    TEST_ASSERT_MSG(alloc_failure_exits(1), "my_calloc must exit(1)");
+    TEST_ASSERT_MSG(alloc_failure_exits(2), "my_realloc must exit(1)");
+}
+
 static void test_unary_apply_param_without_converter(void) {
     TEST_SECTION("unary_apply_param: an operation without a converter is an error");
     if (under_valgrind()) {
@@ -1567,6 +1603,7 @@ int main(void) {
     test_rz_leaf_zero_result();
     test_medusa_mem_get_null_args();
     test_snap_nan_aborts();
+    test_alloc_failure_exits();
     test_terminal_hash_compare_consistency();
     test_hash_ignores_scalar_padding();
     test_terminal_compare_and_maketerminal();
