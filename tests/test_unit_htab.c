@@ -402,10 +402,8 @@ static bool ref_equal(const ref_t *a, const ref_t *b)
     return true;
 }
 
-static void test_s_random_against_reference(void)
+static void random_against_reference(int steps, unsigned long min_bigs)
 {
-    TEST_SECTION("symexp: random operations against an mpz reference");
-
     symexp_htab_init(INITIAL_BUCKETS);
     static ref_t pool[RPOOL];
     for (int i = 0; i < RPOOL; i++) {
@@ -419,7 +417,7 @@ static void test_s_random_against_reference(void)
     uint64_t rng = 12345;
     bool terms_ok = true, interned_ok = true;
     unsigned long bigs = 0;
-    for (int step = 0; step < RSTEPS && terms_ok && interned_ok; step++) {
+    for (int step = 0; step < steps && terms_ok && interned_ok; step++) {
         rng = rng * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
         unsigned r = (unsigned)(rng >> 33);
         ref_t *a = &pool[r % RPOOL], *b = &pool[(r / RPOOL) % RPOOL], *d = &pool[(r / (RPOOL * RPOOL)) % RPOOL];
@@ -473,7 +471,7 @@ static void test_s_random_against_reference(void)
     }
     TEST_ASSERT_MSG(terms_ok, "every result has the reference's terms");
     TEST_ASSERT_MSG(interned_ok, "equal expressions, and only those, are the same pointer");
-    TEST_ASSERT_MSG(bigs > 100, "the run must reach coefficients past int64_t");
+    TEST_ASSERT_MSG(bigs > min_bigs, "the run must reach coefficients past int64_t");
 
     for (int i = 0; i < RPOOL; i++) {
         for (int s = 0; s < RSLOTS; s++) {
@@ -481,6 +479,28 @@ static void test_s_random_against_reference(void)
         }
     }
     symexp_htab_delete();
+}
+
+static void test_s_random_against_reference(void)
+{
+    TEST_SECTION("symexp: random operations against an mpz reference");
+    random_against_reference(RSTEPS, 100);
+}
+
+/* Two different expressions with one 64-bit hash do not turn up by chance, so
+ * the comparisons that tell them apart would go untested - and a wrong one
+ * merges two expressions without any other sign. With every hash forced to 0
+ * (and then to two bits) each lookup has to tell the expression from all the
+ * others: by its length, its kind, its terms and its big coefficients. */
+static void test_s_equal_hashes(void)
+{
+    TEST_SECTION("symexp: different expressions with the same hash stay apart");
+
+    symexp_htab_test_hash_mask(0);
+    random_against_reference(3000, 10);
+    symexp_htab_test_hash_mask(3);
+    random_against_reference(3000, 10);
+    symexp_htab_test_hash_mask(UINT64_MAX);
 }
 
 /* ===================== terminal mapping (vmap) ============================ */
@@ -585,6 +605,26 @@ static void test_refine_var_check(void)
 
     rdata_delete(rd);
     vmap_delete(vm);
+
+    /* Variables added to the mapping after the refine data was created: the
+     * update array is then more than a doubling short of the new variable. */
+    vmap_init(&vm, 1);
+    init_generic(vm->map[0]);
+    vm->next_var = 1;
+    rd = rdata_create(vm);
+    for (int i = 0; i < 7; i++) {
+        vmap_add(vm, 0);
+    }
+    TEST_ASSERT(refine_var_check(0, e0, rd) == 0);
+    TEST_ASSERT_MSG(refine_var_check(0, e1, rd) == 8 && refine_var_check(0, e1, rd) == 8,
+                    "a split far past the update array");
+    TEST_ASSERT(rd->upd->size > 8 && rd->upd->arr[8] == e1);
+    for (vars_t v = 1; v < 8; v++) {
+        TEST_ASSERT_MSG(rd->upd->arr[v] == NULL, "the variables in between have no update yet");
+    }
+    rdata_delete(rd);
+    vmap_delete(vm);
+
     symexp_htab_delete();
 }
 
@@ -601,6 +641,7 @@ int main(void)
     test_s_arithmetic();
     test_s_big_coefficients();
     test_s_random_against_reference();
+    test_s_equal_hashes();
     test_vmap_lookup_and_growth();
     test_refine_var_check();
 

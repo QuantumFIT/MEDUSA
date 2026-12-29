@@ -97,6 +97,14 @@ symexp_t* symexp_init(vars_t v);
 symexp_t* symexp_mul_c(symexp_t *a, unsigned long c);
 
 /**
+ * For the tests only: ANDs the mask into every hash from now on, so that a
+ * mask with few bits (or 0) makes different expressions share a hash - a case
+ * that a 64-bit hash does not produce by itself. The table must be empty;
+ * UINT64_MAX restores the normal hashing.
+ */
+void symexp_htab_test_hash_mask(uint64_t mask);
+
+/**
  * Multiplies the expression by 1/√2 (per-term scale, interned).
  */
 symexp_t* symexp_mul_sqrt2inv(symexp_t *a);
