@@ -632,6 +632,71 @@ static void test_refine_var_check(void)
     symexp_htab_delete();
 }
 
+/* ===================== symb_eval: the value of an expression ============= */
+
+static bool eval_is(symexp_t *e, coef_t *map, double want, double tol)
+{
+    coef_t res;
+    init_generic(res);
+    symb_eval_expr(res, e, map);
+    double got = to_double_generic(res);
+    clear_generic(res);
+    return got >= want - tol && got <= want + tol;
+}
+
+/* symb_eval_expr multiplies small coefficients as doubles and takes the mpz_t
+ * path for the rest: coefficients past 2^53 and big expressions. The values
+ * below are all exact in a double, so each path must give them exactly. */
+static void test_symb_eval_expr(void)
+{
+    TEST_SECTION("symb_eval: an expression's value, small and big coefficients");
+
+    symexp_htab_init(INITIAL_BUCKETS);
+    coef_t map[3];
+    for (int i = 0; i < 3; i++) {
+        init_generic(map[i]);
+    }
+    set_d_generic(map[0], 3.0);
+    set_d_generic(map[1], 5.0);
+    set_d_generic(map[2], 7.0);
+    symexp_t *v0 = symexp_init(0), *v1 = symexp_init(1), *v2 = symexp_init(2);
+
+    TEST_ASSERT_MSG(eval_is(NULL, map, 0.0, 0.0), "the zero expression");
+    TEST_ASSERT_MSG(eval_is(v0, map, 3.0, 0.0), "coefficient 1");
+    TEST_ASSERT_MSG(eval_is(symexp_op(v0, v1, SYMEXP_SUB), map, -2.0, 0.0), "coefficient -1");
+    symexp_t *mix = symexp_op(symexp_op(symexp_mul_c(v0, 5), symexp_mul_c(v1, 7), SYMEXP_SUB), v2, SYMEXP_ADD);
+    TEST_ASSERT_MSG(eval_is(mix, map, 15.0 - 35.0 + 7.0, 0.0), "5 v0 - 7 v1 + v2");
+
+    /* 2^60 is past 2^53 but still an int64_t coefficient */
+    symexp_t *p60 = symexp_mul_c(symexp_mul_c(v0, 1UL << 30), 1UL << 30);
+    TEST_ASSERT(!(p60->flags & SYMEXP_F_BIG));
+    TEST_ASSERT_MSG(eval_is(p60, map, 3.0 * 0x1p60, 0.0), "a coefficient past 2^53");
+    TEST_ASSERT_MSG(eval_is(symexp_op(NULL, p60, SYMEXP_SUB), map, -3.0 * 0x1p60, 0.0),
+                    "and its negation");
+
+    /* 2^70 makes the expression big */
+    symexp_t *p70 = symexp_mul_c(symexp_mul_c(symexp_mul_c(v1, 1UL << 30), 1UL << 30), 1UL << 10);
+    TEST_ASSERT(p70->flags & SYMEXP_F_BIG);
+    TEST_ASSERT_MSG(eval_is(p70, map, 5.0 * 0x1p70, 0.0), "a big coefficient");
+    /* a small coefficient inside a big expression: with v1 = 0 only it counts */
+    symexp_t *bigmix = symexp_op(symexp_op(p70, v2, SYMEXP_ADD), symexp_mul_c(v0, 2), SYMEXP_SUB);
+    TEST_ASSERT(bigmix->flags & SYMEXP_F_BIG);
+    set_d_generic(map[1], 0.0);
+    TEST_ASSERT_MSG(eval_is(bigmix, map, 7.0 - 6.0, 0.0), "small coefficients of a big expression");
+    set_d_generic(map[1], 5.0);
+
+    /* per-term powers of 1/√2: 4 v0 / (√2)^2 = 6, and v1 / √2 */
+    symexp_t *half = symexp_mul_sqrt2inv(symexp_mul_sqrt2inv(symexp_mul_c(v0, 4)));
+    TEST_ASSERT_MSG(eval_is(half, map, 6.0, 1e-12), "1/√2 twice halves the term");
+    TEST_ASSERT_MSG(eval_is(symexp_mul_sqrt2inv(v1), map, 5.0 * 0.70710678118654752440, 1e-12),
+                    "1/√2 once");
+
+    for (int i = 0; i < 3; i++) {
+        clear_generic(map[i]);
+    }
+    symexp_htab_delete();
+}
+
 int main(void)
 {
     printf("MEDUSA hash table unit tests\n");
@@ -648,6 +713,7 @@ int main(void)
     test_s_equal_hashes();
     test_vmap_lookup_and_growth();
     test_refine_var_check();
+    test_symb_eval_expr();
 
     return test_report("test_unit_htab");
 }
