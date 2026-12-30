@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <string.h>
 #include "symb_utils.h"
 #include "mtbdd_symb_val.h"
@@ -10,6 +11,12 @@
 #define UPDATE_RESIZE_COEF 2
 /// Initial number of buckets of the refine list's hash (a power of two)
 #define REF_BUCKETS_INIT 64
+/// Largest |coefficient| symb_eval_expr passes to GMP as an unsigned long
+#ifndef EVAL_COEF_UI_MAX
+#define EVAL_COEF_UI_MAX ((int64_t)LONG_MAX)
+#endif
+/// Largest |coefficient| up to which every int64_t is exact as a double
+#define EVAL_COEF_D_MAX (INT64_C(1) << 53)
 
 // =================
 // Refine internal:
@@ -165,41 +172,80 @@ qBDD my_mtbdd_symb_refine_i(qBDD p_map, qBDD p_val, size_t rdata) {
         rdata);
 }
 
+void symb_eval_expr(coef_t res, const symexp_t *expr, coef_t *map)
+{
+    set_ui_generic(res, 0);
+    if (expr == NULL) {
+        return;
+    }
+
+    coef_t imm_res;
+    // cppcheck-suppress uninitvar ; init_generic is what initialises it
+    init_generic(imm_res);
+
+    const bool big = (expr->flags & SYMEXP_F_BIG) != 0;
+    for (size_t i = 0; i < expr->nterms; i++) {
+        const symexp_term_t *t = &expr->terms[i];
+        const int64_t c = t->coef; // 0 in a big expression
+#if defined(LEAF_BACKEND_GMP)
+        /* Straight into the sum, without a temporary. long is 32 bits on
+         * Wasm32: what does not fit goes through the mpz_t below. */
+        if (!big && c >= -EVAL_COEF_UI_MAX && c <= EVAL_COEF_UI_MAX) {
+            if (c == 1) {
+                mpz_add(res, res, map[t->var]);
+            }
+            else if (c == -1) {
+                mpz_sub(res, res, map[t->var]);
+            }
+            else if (c > 0) {
+                mpz_addmul_ui(res, map[t->var], (unsigned long)c);
+            }
+            else {
+                mpz_submul_ui(res, map[t->var], (unsigned long)-c);
+            }
+            continue;
+        }
+#endif
+        // gets the value of variable before loop
+        set_generic(imm_res, map[t->var]);
+        // multiplies by the coefficient in the expression
+#if !defined(LEAF_BACKEND_GMP)
+        if (!big && c >= -EVAL_COEF_D_MAX && c <= EVAL_COEF_D_MAX) {
+            if (c != 1) {
+                mul_d_generic(imm_res, imm_res, (double)c);
+            }
+        }
+        else
+#endif
+        {
+            mpz_t coef;
+            mpz_init(coef);
+            symexp_coef_get(expr, i, coef);
+            mul_mpz_generic(imm_res, imm_res, coef);
+            mpz_clear(coef);
+        }
+#if !defined(LEAF_BACKEND_GMP)
+        /* Per-term 1/√2 from float-symbolic T/Tdg (not the global H scale). */
+        for (uint32_t s = 0; s < t->sqrt2_inv; s++) {
+            mul_sqrt2inv_generic(imm_res, imm_res);
+        }
+#endif
+        // adds to the result map
+        add_generic(res, res, imm_res);
+    }
+    clear_generic(imm_res);
+}
+
 /**
  * Evaluates the given variable according to the rdata expression and the map, saves the value into new_map
  */
 static void eval_var(size_t var, rdata_t *rdata, coef_t *map, coef_t *new_map)
 {
     symexp_t *expr = (symexp_t*)rdata->upd->arr[var];
-    set_ui_generic(new_map[var], 0);
-
-    if (expr != SYMEXP_NULL) {
-        coef_t imm_res;
-        // cppcheck-suppress uninitvar ; init_generic is what initialises it
-        init_generic(imm_res);
-
-        if (expr != NULL) {
-            mpz_t coef;
-            mpz_init(coef);
-            for (size_t i = 0; i < expr->nterms; i++) {
-                // gets the value of variable before loop (floating point)
-                set_generic(imm_res, map[expr->terms[i].var]);
-                // multiplies by the coefficient (MPZ) in the expression
-                symexp_coef_get(expr, i, coef);
-                mul_mpz_generic(imm_res, imm_res, coef);
-#if !defined(LEAF_BACKEND_GMP)
-                /* Per-term 1/√2 from float-symbolic T/Tdg (not the global H scale). */
-                for (uint32_t s = 0; s < expr->terms[i].sqrt2_inv; s++) {
-                    mul_sqrt2inv_generic(imm_res, imm_res);
-                }
-#endif
-                // adds to the result map (floating point)
-                add_generic(new_map[var], new_map[var], imm_res);
-            }
-            mpz_clear(coef);
-        }
-        clear_generic(imm_res);
+    if (expr == SYMEXP_NULL) {
+        expr = NULL;    // the zero update
     }
+    symb_eval_expr(new_map[var], expr, map);
 }
 
 // ========================================

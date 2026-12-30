@@ -93,6 +93,13 @@ bool symb_refine(mtbdd_symb_t *symbc, rdata_t *rdata);
 void symb_eval(qBDD *circ,  mtbdd_symb_t *symbc, uint64_t iters, rdata_t *rdata);
 
 /**
+ * Sets res to the value of the expression (NULL is the zero expression) with
+ * the variables' values taken from map: the sum of coef * map[var] *
+ * (1/√2)^sqrt2_inv over its terms. This is one variable's step of symb_eval.
+ */
+void symb_eval_expr(coef_t res, const symexp_t *expr, coef_t *map);
+
+/**
  * Releases a symbolic loop that will not be evaluated (the input turned out to be
  * invalid partway through it): everything symb_init set up, and the operation
  * cache, as symb_eval does.

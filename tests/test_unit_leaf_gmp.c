@@ -20,8 +20,11 @@
  */
 #include "test_harness.h"
 #include "interface.h"
+#include "symexp.h"
+#include "symb_utils.h"
 
 #include <gmp.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -328,6 +331,55 @@ static void test_second_circuit_same_package(void)
     freePackage();
 }
 
+/* symb_eval_expr on the GMP leaves adds small coefficients straight into the
+ * sum (mpz_add, mpz_sub, mpz_addmul_ui, mpz_submul_ui) and takes the mpz_t
+ * path for big expressions. Each must give the exact integer. */
+static bool eval_is(symexp_t *e, mpz_t *map, const char *dec)
+{
+    mpz_t res, want;
+    mpz_init_set_si(res, 99);       /* the old value must not leak into the sum */
+    mpz_init_set_str(want, dec, 10);
+    symb_eval_expr(res, e, map);
+    bool ok = mpz_cmp(res, want) == 0;
+    mpz_clear(res);
+    mpz_clear(want);
+    return ok;
+}
+
+static void test_symb_eval_expr(void)
+{
+    TEST_SECTION("symb_eval: an expression's value, small and big coefficients");
+
+    symexp_htab_init(16);
+    mpz_t map[3];
+    mpz_init_set_si(map[0], 3);
+    mpz_init_set_si(map[1], -5);
+    mpz_init_set_str(map[2], "100000000000000000000000000000", 10);   /* 10^29 */
+    symexp_t *v0 = symexp_init(0), *v1 = symexp_init(1), *v2 = symexp_init(2);
+
+    TEST_ASSERT_MSG(eval_is(NULL, map, "0"), "the zero expression");
+    TEST_ASSERT_MSG(eval_is(v0, map, "3"), "coefficient 1");
+    TEST_ASSERT_MSG(eval_is(symexp_op(v0, v1, SYMEXP_SUB), map, "8"), "coefficient -1");
+    symexp_t *mix = symexp_op(symexp_op(symexp_mul_c(v0, 5), symexp_mul_c(v1, 7), SYMEXP_SUB), v2, SYMEXP_ADD);
+    TEST_ASSERT_MSG(eval_is(mix, map, "100000000000000000000000000050"), "5 v0 - 7 v1 + v2");
+
+    /* 2^70 makes the expression big; its small coefficients go the same way */
+    symexp_t *p70 = symexp_mul_c(symexp_mul_c(symexp_mul_c(v1, 1UL << 30), 1UL << 30), 1UL << 10);
+    TEST_ASSERT(p70->flags & SYMEXP_F_BIG);
+    TEST_ASSERT_MSG(eval_is(p70, map, "-5902958103587056517120"), "a big coefficient");
+    TEST_ASSERT_MSG(eval_is(symexp_op(NULL, p70, SYMEXP_SUB), map, "5902958103587056517120"),
+                    "and its negation");
+    symexp_t *bigmix = symexp_op(symexp_op(p70, v0, SYMEXP_ADD), symexp_mul_c(v2, 2), SYMEXP_SUB);
+    TEST_ASSERT(bigmix->flags & SYMEXP_F_BIG);
+    TEST_ASSERT_MSG(eval_is(bigmix, map, "-200000005902958103587056517117"),
+                    "small coefficients of a big expression");
+
+    for (int i = 0; i < 3; i++) {
+        mpz_clear(map[i]);
+    }
+    symexp_htab_delete();
+}
+
 int main(void)
 {
     printf("MEDUSA GMP leaf primitive unit tests\n");
@@ -341,6 +393,7 @@ int main(void)
     test_inv_sqrt2_pow_stores_exponent();
     test_mul_mpz_and_scaling();
     test_second_circuit_same_package();
+    test_symb_eval_expr();
 
     return test_report("test_unit_leaf_gmp");
 }
