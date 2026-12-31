@@ -1,4 +1,3 @@
-#include <assert.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -334,8 +333,7 @@ void symexp_coef_get(const symexp_t *e, size_t i, mpz_t out)
 
 symexp_t* symexp_init(vars_t v)
 {
-    assert(v <= UINT32_MAX);
-    symexp_term_t t = { .var = (uint32_t)v, .sqrt2_inv = 0, .coef = 1 };
+    symexp_term_t t = { .var = v, .sqrt2_inv = 0, .coef = 1 };
     return intern_small(&t, 1);
 }
 

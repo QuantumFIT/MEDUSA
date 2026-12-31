@@ -22,8 +22,11 @@
 #ifndef SYMEXP_H
 #define SYMEXP_H
 
-/// Type for symbolic variables
-typedef uint64_t vars_t;
+/// Type for symbolic variables (their indices). An expression term stores it
+/// next to a 32-bit exponent, so 32 bits keep the term at 16 bytes.
+typedef uint32_t vars_t;
+/// The largest variable index; vmap_check_new_vars reports running past it
+#define VARS_MAX UINT32_MAX
 
 /// Operations that can be performed on the symbolic values when updating the MTBDDs
 typedef enum {
@@ -34,7 +37,7 @@ typedef enum {
 /// One term of an expression: coef * var * (1/√2)^sqrt2_inv
 typedef struct symexp_term {
     /// variable
-    uint32_t var;
+    vars_t var;
     /// extra (1/√2)^{sqrt2_inv} on this term (float symbolic T/Tdg; 0 for GMP)
     uint32_t sqrt2_inv;
     /// the coefficient by which the variable is multiplied (0 in a big expression)

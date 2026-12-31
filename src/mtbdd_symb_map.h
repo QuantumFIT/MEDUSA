@@ -37,6 +37,12 @@ typedef struct vmap {
 void vmap_init(vmap_t **vm, size_t size);
 
 /**
+ * Exits with an error if n more variables would not fit into vars_t. To be
+ * called wherever next_var is about to grow.
+ */
+void vmap_check_new_vars(const vmap_t *vm, vars_t n);
+
+/**
  * Appends the existing map with the next_var (with the same value as the 'old' variable)
  */
 void vmap_add(vmap_t *vm, vars_t old);

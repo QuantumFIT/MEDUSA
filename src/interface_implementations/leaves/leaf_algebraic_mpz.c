@@ -683,6 +683,7 @@ qBDD mtbdd_to_symb_map_i(qBDD a, size_t raw_m) {
     }
 
 
+    vmap_check_new_vars(m, 4);
     vars_t var_a = m->next_var;
     vars_t var_b = m->next_var + 1;
     vars_t var_c = m->next_var + 2;
