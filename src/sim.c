@@ -588,7 +588,7 @@ static cmd_result_t cmd_bit_register(sim_parser_t *p, const cmd_entry_t *e)
         else if (c == EOF) {
             FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (bit register name expected).");
         }
-        int len = strlen(p->bit_reg);
+        int len = strlen(p->bit_reg);  // Flawfinder: ignore (zero-initialized, filled below up to its size - 1)
         if (len + 1 < BIT_REG_ID_MAX_LEN) {
             p->bit_reg[len] = (char) c;
         }
@@ -864,7 +864,7 @@ static cmd_result_t cmd_gate_1q(sim_parser_t *p, const cmd_entry_t *e)
 static cmd_result_t cmd_gate_rotation(sim_parser_t *p, const cmd_entry_t *e)
 {
     /* The entry's name is the gate's name and the '(', e.g. "rx(". */
-    const int name_len = (int)strlen(e->name) - 1;
+    const int name_len = (int)strlen(e->name) - 1;  // Flawfinder: ignore (a string literal of the table)
     if (in_symb_loop(p)) {
         FAIL(SIM_ERR_UNSUPPORTED, "Arbitrary-angle %.*s is not supported inside symbolic loops%s "
                                   "command '%s'.", name_len, e->name, e->rot_note, p->cmd);
@@ -1023,15 +1023,15 @@ static const cmd_entry_t gates[] = {
 
 static bool cmd_matches(const cmd_entry_t *e, const char *cmd)
 {
-    switch (e->match) {
-        case MATCH_EXACT:
-            return strcmp(cmd, e->name) == 0;
-        case MATCH_NOCASE:
-            return strcasecmp(cmd, e->name) == 0;
-        case MATCH_PREFIX_NOCASE:
-            return strncasecmp(cmd, e->name, strlen(e->name)) == 0;
+    if (e->match == MATCH_EXACT) {
+        return strcmp(cmd, e->name) == 0;
     }
-    return false;
+    if (e->match == MATCH_NOCASE) {
+        return strcasecmp(cmd, e->name) == 0;
+    }
+    // MATCH_PREFIX_NOCASE
+    size_t len = strlen(e->name);  // Flawfinder: ignore (a string literal of the table)
+    return strncasecmp(cmd, e->name, len) == 0;
 }
 
 static const cmd_entry_t* cmd_find_in(const cmd_entry_t *table, size_t n, const char *cmd)
