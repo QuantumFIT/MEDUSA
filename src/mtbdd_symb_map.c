@@ -1,4 +1,5 @@
 #include "mtbdd_symb_map.h"
+#include <inttypes.h>
 #include "error.h"
 #include "interface.h"
 #include "mtbdd.h"
@@ -27,8 +28,16 @@ void vmap_init(vmap_t **vm, size_t size)
     (*vm)->count = 0;
 }
 
+void vmap_check_new_vars(const vmap_t *vm, vars_t n)
+{
+    if (n > VARS_MAX - vm->next_var) {
+        error_exit("Too many symbolic variables (at most %" PRIu32 ").\n", VARS_MAX);
+    }
+}
+
 void vmap_add(vmap_t *vm, vars_t old)
 {
+    vmap_check_new_vars(vm, 1);
     if (vm->next_var >= vm->msize) {
         size_t old_msize = vm->msize;
         vm->msize *= REALLOC_COEF;

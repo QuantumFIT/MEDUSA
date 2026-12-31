@@ -36,6 +36,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 /* Above AVG_LEN_MAX (2) x the initial bucket count, so several resizes run.
  * Deliberately not a round number: a bug that only shows on a power of two
@@ -697,6 +699,53 @@ static void test_symb_eval_expr(void)
     symexp_htab_delete();
 }
 
+/* ===================== the limit on the number of variables ============== */
+
+/* A variable index is a vars_t; creating a variable past VARS_MAX must be
+ * reported, not wrapped around. what: 0 checks for n more variables, 1 calls
+ * vmap_add. The check comes before anything in the mapping is touched, so a
+ * mapping with only next_var set is enough. Returns the child's exit status,
+ * or -1. */
+static int new_vars_exit_status(vars_t next_var, vars_t n, int what)
+{
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        if (freopen("/dev/null", "w", stderr) == NULL) {
+            _exit(2);
+        }
+        vmap_t vm = { .next_var = next_var };
+        if (what == 0) {
+            vmap_check_new_vars(&vm, n);
+        }
+        else {
+            vmap_add(&vm, 0);
+        }
+        _exit(0);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
+        return -1;
+    }
+    return WEXITSTATUS(status);
+}
+
+static void test_vars_limit(void)
+{
+    TEST_SECTION("vmap: a variable past VARS_MAX is an error");
+
+    TEST_ASSERT(sizeof(((symexp_term_t *)0)->var) == sizeof(vars_t) && sizeof(symexp_term_t) == 16);
+
+    TEST_ASSERT_MSG(new_vars_exit_status(0, 4, 0) == 0, "room for four variables at the start");
+    TEST_ASSERT_MSG(new_vars_exit_status(VARS_MAX - 4, 4, 0) == 0, "the last four variables fit");
+    TEST_ASSERT_MSG(new_vars_exit_status(VARS_MAX - 3, 4, 0) == 1, "one variable too many");
+    TEST_ASSERT_MSG(new_vars_exit_status(VARS_MAX, 1, 0) == 1, "no room left");
+    TEST_ASSERT_MSG(new_vars_exit_status(VARS_MAX, 0, 1) == 1, "vmap_add checks before it adds");
+}
+
 int main(void)
 {
     printf("MEDUSA hash table unit tests\n");
@@ -714,6 +763,7 @@ int main(void)
     test_vmap_lookup_and_growth();
     test_refine_var_check();
     test_symb_eval_expr();
+    test_vars_limit();
 
     return test_report("test_unit_htab");
 }
