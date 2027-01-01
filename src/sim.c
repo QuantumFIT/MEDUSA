@@ -988,6 +988,13 @@ static cmd_result_t cmd_gate_rotation(sim_parser_t *p, const cmd_entry_t *e)
 {
     /* The entry's name is the gate's name and the '(', e.g. "rx(". */
     const int name_len = (int)strlen(e->name) - 1;  // Flawfinder: ignore (a string literal of the table)
+#if defined(LEAF_BACKEND_GMP)
+    /* The exact algebraic leaves have no rotation by an arbitrary angle.
+     * Refused here, when the circuit is read, with the gate and its line;
+     * the leaf functions could only end the process (#55). */
+    FAIL(SIM_ERR_UNSUPPORTED, "Arbitrary-angle %.*s is not supported by the exact algebraic (GMP) build, "
+                              "use a floating-point build; command '%s'.", name_len, e->name, p->cmd);
+#else
     if (in_symb_loop(p)) {
         FAIL(SIM_ERR_UNSUPPORTED, "Arbitrary-angle %.*s is not supported inside symbolic loops%s "
                                   "command '%s'.", name_len, e->name, e->rot_note, p->cmd);
@@ -1000,6 +1007,7 @@ static cmd_result_t cmd_gate_rotation(sim_parser_t *p, const cmd_entry_t *e)
     TRY(get_q_idx(p->in, p->info, &qt));
     e->gate_rot(p->circ, qt, angle);
     return CMD_END;
+#endif
 }
 
 static cmd_result_t cmd_gate_cx(sim_parser_t *p, const cmd_entry_t *e)

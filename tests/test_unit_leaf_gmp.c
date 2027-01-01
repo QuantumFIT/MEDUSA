@@ -22,6 +22,7 @@
 #include "interface.h"
 #include "symexp.h"
 #include "symb_utils.h"
+#include "sim.h"
 
 #include <gmp.h>
 #include <stdbool.h>
@@ -380,6 +381,56 @@ static void test_symb_eval_expr(void)
     symexp_htab_delete();
 }
 
+/* #55: the exact leaves have no rotation by an arbitrary angle. The parser
+ * refuses one with its name and line (it used to be applied, and the leaf
+ * function aborted the process). rx(pi/2) and ry(pi/2) have exact forms. */
+static void test_arbitrary_rotations_refused(void)
+{
+    TEST_SECTION("rx, ry, rz by an arbitrary angle: refused when read");
+    initPackage(0, 0, 0);
+    test_silence_gbc();
+    const sim_flags_t flags = { .opt_symb = false, .opt_info = false };
+    static const struct {
+        const char *qasm;
+        const char *msg;
+    } CASES[] = {
+        { "qubit[2] q;\nh q[0];\nrx(0.3) q[0];\n",
+          "Arbitrary-angle rx is not supported by the exact algebraic (GMP) build" },
+        { "qubit[2] q;\nh q[0];\nry(pi/4) q[1];\n",
+          "Arbitrary-angle ry is not supported by the exact algebraic (GMP) build" },
+        { "qubit[2] q;\nh q[0];\nRZ(pi/4) q[0];\n",
+          "Arbitrary-angle rz is not supported by the exact algebraic (GMP) build" },
+        /* refused as a gate of this build before its angle is looked at */
+        { "qubit[2] q;\nh q[0];\nrz(nonsense) q[0];\n",
+          "Arbitrary-angle rz is not supported by the exact algebraic (GMP) build" },
+    };
+    for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+        qBDD c;
+        sim_info_t info;
+        init_sim_info(&info);
+        sim_status_t got = sim_string(CASES[i].qasm, &c, &flags, &info);
+        TEST_ASSERT_MSG(got == SIM_ERR_UNSUPPORTED && strstr(info.error, CASES[i].msg) != NULL, info.error);
+        TEST_ASSERT_MSG(info.line == 3, "the error names the gate's line");
+        TEST_ASSERT_MSG(qBDD_isFalse(c), "no circuit left");
+        free_sim_info(&info);
+    }
+
+    /* The two rotations with an exact form still run, and a circuit after the
+     * refused ones is simulated as usual. */
+    qBDD c;
+    sim_info_t info;
+    init_sim_info(&info);
+    sim_status_t got = sim_string("qubit[2] q;\nrx(pi/2) q[0];\nry(pi/2) q[1];\nrx(pi/2) q[0];\n",
+                                  &c, &flags, &info);
+    TEST_ASSERT_MSG(got == SIM_OK, info.error);
+    if (got == SIM_OK) {
+        TEST_ASSERT_NEAR(qBDD_total_prob(c, 2), 1.0, 1e-12);
+        deleteCircuit(&c);
+    }
+    free_sim_info(&info);
+    freePackage();
+}
+
 int main(void)
 {
     printf("MEDUSA GMP leaf primitive unit tests\n");
@@ -394,6 +445,7 @@ int main(void)
     test_mul_mpz_and_scaling();
     test_second_circuit_same_package();
     test_symb_eval_expr();
+    test_arbitrary_rotations_refused();
 
     return test_report("test_unit_leaf_gmp");
 }
