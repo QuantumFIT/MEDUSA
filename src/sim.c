@@ -318,9 +318,9 @@ static bool get_q_idx(FILE *in, sim_info_t *info, uint32_t *out)
         return false;
     }
 
-    /* No "register not declared yet" check here: gate parsing sits inside
-     * `if (init)`, and the else branch already reports "Circuit not
-     * initialized". A guard here would be unreachable. */
+    /* No "register not declared yet" check here: every command that reads a
+     * qubit index has needs_init set in its table entry, and cmd_run reports
+     * "Circuit not initialized" for those. A guard here would be unreachable. */
     if (q >= (uint32_t)info->n_qubits) {
         return sim_error(info, SIM_ERR_SYNTAX,
                          "Invalid format - qubit index q[%u] is outside the declared "
