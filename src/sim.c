@@ -1127,7 +1127,12 @@ static cmd_read_t cmd_read(sim_parser_t *p)
             sim_error(info, SIM_ERR_UNSUPPORTED, "Invalid command (command too long).");
             return READ_FAIL;
         }
-        cmd[len++] = (char) c;
+        /* A NUL byte in the input is dropped: it would end the string here,
+         * and hide the rest of the command from the lookup and from an error
+         * message. */
+        if (c != '\0') {
+            cmd[len++] = (char) c;
+        }
     } while (!isspace(c = next_char(in, info)) && (c != '['));
     cmd[len] = '\0';
     /* The loop above ends only on whitespace or '[': an EOF is reported

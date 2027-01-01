@@ -565,6 +565,24 @@ static void test_command_lookup(void)
         free_sim_info(&info);
     }
 
+    /* A NUL byte inside a command does not end it: "h\0zzz" is not h. */
+    {
+        static const char text[] = HDR "qubit[1] q;\nh\0zzz q[0];\n";
+        FILE *f = tmpfile();
+        TEST_ASSERT(f != NULL);
+        if (f != NULL) {
+            fwrite(text, 1, sizeof(text) - 1, f);
+            rewind(f);
+            qBDD circ;
+            sim_info_t info;
+            sim_status_t got = run(f, false, &circ, &info);
+            fclose(f);
+            TEST_ASSERT_MSG(got == SIM_ERR_UNSUPPORTED && strcmp(info.error, "Invalid command 'hzzz'.") == 0,
+                            info.error);
+            free_sim_info(&info);
+        }
+    }
+
     static const struct {
         const char *qasm;
         sim_status_t want;
