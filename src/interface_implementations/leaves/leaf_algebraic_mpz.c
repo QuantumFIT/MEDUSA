@@ -10,6 +10,7 @@
 #include "../../symb_utils.h"
 #include "../../medusa_mem_track.h"
 #include "../../medusa_debug.h"
+#include "../../error.h"
 
 mpz_t globalSquareRootCoeff;
 mpz_t globalSquareRootCoeffSymb;
@@ -1006,10 +1007,12 @@ void mulInvSqrtSymbCoeff(unsigned long a) {
     mpz_mul_ui(globalSquareRootCoeffSymb, globalSquareRootCoeffSymb, a);
 }
 
+/* A guard only: sim.c refuses the rotations by an arbitrary angle when it
+ * reads the circuit, and nothing else calls these. An exit with an error,
+ * not an abort: the gate is a user's mistake, not a crash (#55). */
 static void _unsupported(const char *name) {
-    fprintf(stderr, "ERROR: %s is not supported by the GMP algebraic backend. "
-                    "Use a floating-point backend for rotation gates.\n", name);
-    abort();
+    error_exit("%s is not supported by the GMP algebraic backend. "
+               "Use a floating-point backend for rotation gates.\n", name);
 }
 
 LEAF_TYPE rx_low_leaf(LEAF_TYPE low, LEAF_TYPE high, size_t param)
