@@ -273,18 +273,165 @@ static bool parse_rotation_cmd_angle(const char *cmd, double *angle)
     return parse_qasm_angle(buf, angle);
 }
 
+/// skip_one_line_comments: there was a comment and it has been skipped
+#define COMMENT_SKIPPED 1
+/// skip_one_line_comments: there is no comment here
+#define COMMENT_NONE 0
+/// skip_one_line_comments: the input ended inside the comment
+#define COMMENT_EOF (-1)
+/// skip_one_line_comments: a '/' that does not start a comment (the error is in info)
+#define COMMENT_INVALID (-2)
+
+/**
+ * Skips a one line comment (checks if the given char doesn't mark a start of a comment)
+ * 
+ * @return One of the COMMENT_* values above
+ */
+static int skip_one_line_comments(int c, FILE *in, sim_info_t *info)
+{
+    if (c == '/') {
+        if ((c = next_char(in, info)) == '/') {
+            while ((c = next_char(in, info)) != '\n') {
+                if (c == EOF) {
+                    return COMMENT_EOF;
+                }
+            }
+            return COMMENT_SKIPPED;
+        }
+        else {
+            sim_error(info, SIM_ERR_SYNTAX, "Invalid command, expected a one-line comment.");
+            return COMMENT_INVALID;
+        }
+    }
+    return COMMENT_NONE;
+}
+
+/// skip_blank: a '/' that does not start a comment (the error is in info)
+#define CHAR_INVALID (-3)
+
+/**
+ * Skips whitespace and one-line comments, starting with the character c that
+ * was just read: what may stand between any two parts of a statement.
+ *
+ * @return The first character after them, EOF, or CHAR_INVALID
+ */
+static int skip_blank(int c, FILE *in, sim_info_t *info)
+{
+    for (;;) {
+        if (isspace(c)) {
+            c = next_char(in, info);
+            continue;
+        }
+        if (c != '/') {
+            return c;
+        }
+        int comment = skip_one_line_comments(c, in, info);
+        if (comment == COMMENT_EOF) {
+            return EOF;
+        }
+        if (comment == COMMENT_INVALID) {
+            return CHAR_INVALID;
+        }
+        c = next_char(in, info);
+    }
+}
+
+/// Size of the buffer for char_repr
+#define CHAR_REPR_LEN 8
+
+/**
+ * A character as an error message shows it: itself, or an escape if it is
+ * not printable (a newline, say), since an error message is one line.
+ */
+static const char* char_repr(int c, char buf[CHAR_REPR_LEN])
+{
+    if (c == '\n') {
+        return "\\n";
+    }
+    if (c == '\t') {
+        return "\\t";
+    }
+    if (c == '\r') {
+        return "\\r";
+    }
+    if (isprint(c)) {
+        snprintf(buf, CHAR_REPR_LEN, "%c", c);
+    }
+    else {
+        snprintf(buf, CHAR_REPR_LEN, "\\x%02X", (unsigned)c & 0xFFu);
+    }
+    return buf;
+}
+
+/**
+ * Reads the start of an indexed name up to and including its '[': the name
+ * (letters, digits and '_') and the '[', each after any whitespace and comments. The name may be
+ * missing: it was read as the command (c[0] = measure ...), or the size
+ * stands before it (qubit[2] q).
+ *
+ * Nothing else may stand there. Skipping to the next '[', whatever came
+ * before it, took `cx q[0]` followed by `x q[1];` for `cx q[0], q[1];` (#100).
+ */
+static bool open_index(FILE *in, sim_info_t *info)
+{
+    /* An error names the line where the index was expected, not the line of
+     * what was found instead. */
+    const size_t line = info->line;
+    int c = skip_blank(next_char(in, info), in, info);
+    while (isalnum(c) || c == '_') {
+        c = next_char(in, info);
+    }
+    c = skip_blank(c, in, info);
+    if (c == '[') {
+        return true;
+    }
+    if (c == CHAR_INVALID) {
+        return false;
+    }
+    if (c == EOF) {
+        return sim_error(info, SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (expected a qubit index).");
+    }
+    char repr[CHAR_REPR_LEN];
+    info->line = line;
+    return sim_error(info, SIM_ERR_SYNTAX, "Invalid format - expected an index in '[' and ']', found '%s'.", char_repr(c, repr));
+}
+
+/**
+ * Reads the given characters (after any whitespace and comments): what has to stand
+ * between two operands, as the ',' of a gate or the '->' of a measurement.
+ */
+static bool expect_token(FILE *in, sim_info_t *info, const char *token)
+{
+    const size_t line = info->line;
+    int c = skip_blank(next_char(in, info), in, info);
+    if (c == CHAR_INVALID) {
+        return false;
+    }
+    for (const char *t = token; *t != '\0'; t++) {
+        if (c == EOF) {
+            return sim_error(info, SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (expected '%s').", token);
+        }
+        if (c != *t) {
+            char repr[CHAR_REPR_LEN];
+            info->line = line;
+            return sim_error(info, SIM_ERR_SYNTAX, "Invalid format - expected '%s', found '%s'.", token, char_repr(c, repr));
+        }
+        if (t[1] != '\0') {
+            c = next_char(in, info);
+        }
+    }
+    return true;
+}
+
 /** 
  * Function for getting the next qubit index for the command on the given line.
  */
 static bool get_q_num(FILE *in, sim_info_t *info, uint32_t *out)
 {
-    int c;
     long long n;
 
-    while ((c = next_char(in, info)) != '[') {
-        if (c == EOF) {
-            return sim_error(info, SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (expected a qubit index).");
-        }
+    if (!open_index(in, info)) {
+        return false;
     }
 
     if (!parse_num(in, ']', NO_ALT_END, info, &n)) {
@@ -426,39 +573,6 @@ static bool get_iters(FILE *in, sim_info_t *info, uint64_t *iters)
     }
 }
 
-/// skip_one_line_comments: there was a comment and it has been skipped
-#define COMMENT_SKIPPED 1
-/// skip_one_line_comments: there is no comment here
-#define COMMENT_NONE 0
-/// skip_one_line_comments: the input ended inside the comment
-#define COMMENT_EOF (-1)
-/// skip_one_line_comments: a '/' that does not start a comment (the error is in info)
-#define COMMENT_INVALID (-2)
-
-/**
- * Skips a one line comment (checks if the given char doesn't mark a start of a comment)
- * 
- * @return One of the COMMENT_* values above
- */
-static int skip_one_line_comments(int c, FILE *in, sim_info_t *info)
-{
-    if (c == '/') {
-        if ((c = next_char(in, info)) == '/') {
-            while ((c = next_char(in, info)) != '\n') {
-                if (c == EOF) {
-                    return COMMENT_EOF;
-                }
-            }
-            return COMMENT_SKIPPED;
-        }
-        else {
-            sim_error(info, SIM_ERR_SYNTAX, "Invalid command, expected a one-line comment.");
-            return COMMENT_INVALID;
-        }
-    }
-    return COMMENT_NONE;
-}
-
 /* ===================== the parser: one handler per command =================
  *
  * sim_file reads the circuit command by command. Each command is looked up
@@ -476,6 +590,8 @@ typedef struct sim_parser {
 
     /// the command being run
     char cmd[CMD_MAX_LEN];
+    /// the line the command starts on
+    size_t stmt_line;
     /// name of the classical bit register (to detect OpenQASM 3 measurements)
     char bit_reg[BIT_REG_ID_MAX_LEN];
     /// the qubit register was declared and *circ built
@@ -505,7 +621,11 @@ typedef enum {
     /// done, the statement's end was read (or it has none, as a loop's braces)
     CMD_DONE,
     /// done, the rest of the statement up to its ';' is still to be skipped
+    /// (a declaration: what follows is the register's name)
     CMD_REST,
+    /// done, the statement's ';' is still to be read, and only whitespace and
+    /// comments may stand before it (a gate or a measurement, after its operands)
+    CMD_END,
 } cmd_result_t;
 
 struct cmd_entry;
@@ -834,16 +954,19 @@ static cmd_result_t cmd_measure(sim_parser_t *p, const cmd_entry_t *e)
     uint32_t qt, ct;
     if ((strcmp(p->cmd, "measure") == 0)) {
         TRY(get_q_idx(in, info, &qt));
+        TRY(expect_token(in, info, "->"));
         TRY(get_c_idx(in, info, p->n_bits, &ct));
     }
     else {
         TRY(get_c_idx(in, info, p->n_bits, &ct));
+        TRY(expect_token(in, info, "="));
+        TRY(expect_token(in, info, "measure"));
         TRY(get_q_idx(in, info, &qt));
     }
 
     info->is_measure = true;
     (info->qubit_of_bit)[ct] = (int)qt;
-    return CMD_REST;
+    return CMD_END;
 }
 
 /// A gate on one qubit that has a symbolic form: the entry says which
@@ -857,7 +980,7 @@ static cmd_result_t cmd_gate_1q(sim_parser_t *p, const cmd_entry_t *e)
     else {
         e->gate(p->circ, qt);
     }
-    return CMD_REST;
+    return CMD_END;
 }
 
 /// rx(angle), ry(angle), rz(angle): the angle is a part of the command
@@ -876,7 +999,7 @@ static cmd_result_t cmd_gate_rotation(sim_parser_t *p, const cmd_entry_t *e)
     uint32_t qt;
     TRY(get_q_idx(p->in, p->info, &qt));
     e->gate_rot(p->circ, qt, angle);
-    return CMD_REST;
+    return CMD_END;
 }
 
 static cmd_result_t cmd_gate_cx(sim_parser_t *p, const cmd_entry_t *e)
@@ -884,10 +1007,14 @@ static cmd_result_t cmd_gate_cx(sim_parser_t *p, const cmd_entry_t *e)
     (void)e;
     uint32_t qc;
     TRY(get_q_idx(p->in, p->info, &qc));
+    TRY(expect_token(p->in, p->info, ","));
     uint32_t qt;
     TRY(get_q_idx(p->in, p->info, &qt));
+    if (qc == qt) {
+        FAIL(SIM_ERR_SYNTAX, "Invalid 'cx' gate - the control and the target qubit must differ.");
+    }
     in_symb_loop(p) ? gate_symb_cnot(&p->symbc.val, qt, qc) : gate_cnot(p->circ, qt, qc);
-    return CMD_REST;
+    return CMD_END;
 }
 
 static cmd_result_t cmd_gate_cz(sim_parser_t *p, const cmd_entry_t *e)
@@ -895,6 +1022,7 @@ static cmd_result_t cmd_gate_cz(sim_parser_t *p, const cmd_entry_t *e)
     (void)e;
     uint32_t qc;
     TRY(get_q_idx(p->in, p->info, &qc));
+    TRY(expect_token(p->in, p->info, ","));
     uint32_t qt;
     TRY(get_q_idx(p->in, p->info, &qt));
     if (qc == qt) {
@@ -906,7 +1034,7 @@ static cmd_result_t cmd_gate_cz(sim_parser_t *p, const cmd_entry_t *e)
         qc = temp;
     }
     in_symb_loop(p) ? gate_symb_cz(&p->symbc.val, qt, qc) : gate_cz(p->circ, qt, qc);
-    return CMD_REST;
+    return CMD_END;
 }
 
 static cmd_result_t cmd_gate_ccx(sim_parser_t *p, const cmd_entry_t *e)
@@ -914,12 +1042,17 @@ static cmd_result_t cmd_gate_ccx(sim_parser_t *p, const cmd_entry_t *e)
     (void)e;
     uint32_t qc1;
     TRY(get_q_idx(p->in, p->info, &qc1));
+    TRY(expect_token(p->in, p->info, ","));
     uint32_t qc2;
     TRY(get_q_idx(p->in, p->info, &qc2));
+    TRY(expect_token(p->in, p->info, ","));
     uint32_t qt;
     TRY(get_q_idx(p->in, p->info, &qt));
+    if (qc1 == qc2 || qc1 == qt || qc2 == qt) {
+        FAIL(SIM_ERR_SYNTAX, "Invalid 'ccx' gate - the control qubits and the target qubit must all differ.");
+    }
     in_symb_loop(p) ? gate_symb_toffoli(&p->symbc.val, qt, qc1, qc2) : gate_toffoli(p->circ, qt, qc1, qc2);
-    return CMD_REST;
+    return CMD_END;
 }
 
 /**
@@ -933,10 +1066,15 @@ static cmd_result_t mcx_read_qubits(sim_parser_t *p, qparam_list_t *qparams)
     while(true) {
         uint32_t q;
         TRY(get_q_idx(in, info, &q));
+        for (const qparam_t *other = qparams->first; other != NULL; other = other->next) {
+            if (other->q_index == q) {
+                FAIL(SIM_ERR_SYNTAX, "Invalid 'mcx' gate - the control qubits and the target qubit must all differ.");
+            }
+        }
         qparam_list_insert_first(qparams, q);
-        int c = next_char(in, info);
-        while (isspace(c)) {
-            c = next_char(in, info);
+        int c = skip_blank(next_char(in, info), in, info);
+        if (c == CHAR_INVALID) {
+            return CMD_FAIL;
         }
 
         if (c == ',') {
@@ -1117,6 +1255,7 @@ static cmd_read_t cmd_read(sim_parser_t *p)
     }
 
     // Load the command
+    p->stmt_line = info->line;
     int len = 0;
     do {
         if (c == EOF) {
@@ -1164,6 +1303,31 @@ static bool skip_statement_rest(sim_parser_t *p)
     return true;
 }
 
+/**
+ * Reads the ';' that ends a statement whose operands have been read. Only
+ * whitespace and comments may stand before it: skipping anything, as
+ * skip_statement_rest does, would take the next statement for a part of this
+ * one when the ';' is missing, and drop it without a word.
+ */
+static bool expect_statement_end(sim_parser_t *p)
+{
+    int c = skip_blank(next_char(p->in, p->info), p->in, p->info);
+    if (c == ';') {
+        return true;
+    }
+    if (c == CHAR_INVALID) {
+        return false;
+    }
+    if (c == EOF) {
+        return sim_error(p->info, SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (expected ';' to end the current line).");
+    }
+    /* The error names the line the statement starts on, not the line of its
+     * last operand or of what was found instead of the ';'. */
+    char repr[CHAR_REPR_LEN];
+    p->info->line = p->stmt_line;
+    return sim_error(p->info, SIM_ERR_SYNTAX, "Invalid format - expected ';' to end the statement, found '%s'.", char_repr(c, repr));
+}
+
 /// Reads and runs the commands up to the end of the input. Returns false if
 /// an error stopped it (the error is in info).
 static bool parse_commands(sim_parser_t *p)
@@ -1180,7 +1344,8 @@ static bool parse_commands(sim_parser_t *p)
             continue;
         }
         cmd_result_t res = cmd_run(p);
-        if (res == CMD_FAIL || (res == CMD_REST && !skip_statement_rest(p))) {
+        if (res == CMD_FAIL || (res == CMD_REST && !skip_statement_rest(p))
+            || (res == CMD_END && !expect_statement_end(p))) {
             return false;
         }
     }
