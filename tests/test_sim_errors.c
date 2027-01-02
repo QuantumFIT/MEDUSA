@@ -513,6 +513,139 @@ static void test_valid_edges(void)
     }
 }
 
+/* How a command is found: statements are compared exactly and come first,
+ * then the bit register's name (an OpenQASM 3 measurement), then the gates,
+ * in any case. */
+static void test_command_lookup(void)
+{
+    TEST_SECTION("command lookup: statements exact and first, gates in any case");
+
+    static const struct {
+        const char *qasm;
+        bool symbolic;
+        const char *basis; /* the state the circuit must end in */
+    } VALID[] = {
+        { HDR "qubit[2] q;\nX q[1];\nH q[0];\nh q[0];\nTDG q[0];\nT q[0];\n", false, "01" },
+        { HDR "qubit[2] q;\nx q[0];\nCX q[0], q[1];\nX q[0];\n", false, "01" },
+        { HDR "qubit[3] q;\nx q[0];\nx q[1];\nCCX q[0], q[1], q[2];\nMCX q[0], q[1], q[2];\nCz q[0], q[1];\n", false, "110" },
+        /* a bit register called as a statement: the statement wins */
+        { HDR "bit[2] for;\nqubit[2] q;\nfor int i in [1:3] {\nx q[1];\n}\n", false, "01" },
+        /* rx(pi/2) in any case is the gate with a symbolic form, not a
+         * rotation by an arbitrary angle (refused in a symbolic loop) */
+        { HDR "qubit[2] q;\nx q[1];\nfor int i in [1:4] {\nRX(PI/2) q[0];\n}\n", true, "01" },
+        { HDR "qubit[2] q;\nx q[1];\nfor int i in [1:4] {\nRy(Pi/2) q[0];\n}\n", true, "01" },
+        /* Each name runs its own gate. HZH = X, HXH = Z; on S H|0> a Y changes
+         * nothing and an X or a Z flips the result; T T S = Z and Tdg Tdg S = I. */
+        { HDR "qubit[1] q;\nh q[0];\nZ q[0];\nh q[0];\n", false, "1" },
+        { HDR "qubit[1] q;\nh q[0];\nX q[0];\nh q[0];\n", false, "0" },
+        { HDR "qubit[1] q;\nh q[0];\ns q[0];\nY q[0];\ns q[0];\nh q[0];\n", false, "1" },
+        { HDR "qubit[1] q;\nh q[0];\ns q[0];\nZ q[0];\ns q[0];\nh q[0];\n", false, "0" },
+        { HDR "qubit[1] q;\nh q[0];\nS q[0];\nS q[0];\nh q[0];\n", false, "1" },
+        { HDR "qubit[1] q;\nh q[0];\nT q[0];\nT q[0];\ns q[0];\nh q[0];\n", false, "1" },
+        { HDR "qubit[1] q;\nh q[0];\nTdg q[0];\ntDG q[0];\ns q[0];\nh q[0];\n", false, "0" },
+        { HDR "qubit[1] q;\nh q[0];\nRx(pI/2) q[0];\nRX(PI/2) q[0];\nh q[0];\n", false, "0" },
+        { HDR "qubit[1] q;\nh q[0];\ns q[0];\nRY(pi/2) q[0];\nrY(PI/2) q[0];\ns q[0];\nh q[0];\n", false, "1" },
+        { HDR "qubit[1] q;\nRX(pi) q[0];\n", false, "1" },
+        { HDR "qubit[1] q;\nh q[0];\nRx(pi) q[0];\nh q[0];\n", false, "0" },
+        { HDR "qubit[1] q;\nh q[0];\ns q[0];\nRY(pi) q[0];\ns q[0];\nh q[0];\n", false, "1" },
+        { HDR "qubit[1] q;\nh q[0];\nRz(pi) q[0];\nh q[0];\n", false, "1" },
+        { HDR "qubit[1] q;\nh q[0];\ns q[0];\nRZ(pi) q[0];\ns q[0];\nh q[0];\n", false, "0" },
+        { HDR "qubit[2] q;\nx q[0];\nh q[1];\nCZ q[0], q[1];\nh q[1];\n", false, "11" },
+        /* OpenQASM 2 declarations and measurement */
+        { HDR "qreg q[2];\ncreg c[2];\nx q[1];\nmeasure q[1] -> c[1];\n", false, "01" },
+    };
+    for (size_t i = 0; i < sizeof(VALID) / sizeof(VALID[0]); i++) {
+        FILE *f = qasm_stream(VALID[i].qasm);
+        qBDD circ;
+        sim_info_t info;
+        sim_status_t got = run(f, VALID[i].symbolic, &circ, &info);
+        fclose(f);
+        TEST_ASSERT_MSG(got == SIM_OK, info.error);
+        if (got == SIM_OK) {
+            TEST_ASSERT_NEAR(basis_prob(circ, VALID[i].basis), 1.0, 1e-6);
+            deleteCircuit(&circ);
+        }
+        free_sim_info(&info);
+    }
+
+    /* A bit register named as a gate: its name starts a measurement. */
+    {
+        FILE *f = qasm_stream(HDR "bit[2] x;\nqubit[2] q;\nh q[0];\nx[1] = measure q[0];\n");
+        qBDD circ;
+        sim_info_t info;
+        sim_status_t got = run(f, false, &circ, &info);
+        fclose(f);
+        TEST_ASSERT_MSG(got == SIM_OK, info.error);
+        TEST_ASSERT(got == SIM_OK && info.is_measure && info.qubit_of_bit[1] == 0);
+        if (got == SIM_OK) {
+            TEST_ASSERT_NEAR(basis_prob(circ, "00"), 0.5, 1e-6);
+            deleteCircuit(&circ);
+        }
+        free_sim_info(&info);
+    }
+
+    /* A NUL byte inside a command does not end it: "h\0zzz" is not h. */
+    {
+        static const char text[] = HDR "qubit[1] q;\nh\0zzz q[0];\n";
+        FILE *f = tmpfile();
+        TEST_ASSERT(f != NULL);
+        if (f != NULL) {
+            fwrite(text, 1, sizeof(text) - 1, f);
+            rewind(f);
+            qBDD circ;
+            sim_info_t info;
+            sim_status_t got = run(f, false, &circ, &info);
+            fclose(f);
+            TEST_ASSERT_MSG(got == SIM_ERR_UNSUPPORTED && strcmp(info.error, "Invalid command 'hzzz'.") == 0,
+                            info.error);
+            free_sim_info(&info);
+        }
+    }
+
+    static const struct {
+        const char *qasm;
+        sim_status_t want;
+        const char *msg;
+        bool symbolic;
+    } INVALID[] = {
+        { HDR "QUBIT[2] q;\n", SIM_ERR_SYNTAX, "Circuit not initialized." },
+        { HDR "nonsense q;\n", SIM_ERR_SYNTAX, "Circuit not initialized." },
+        { HDR "qubit[2] q;\nFOR int i in [1:2] {\nx q[0];\n}\n", SIM_ERR_UNSUPPORTED, "Invalid command 'FOR'." },
+        { HDR "bit[2] c;\nqubit[2] q;\nMEASURE q[0] -> c[0];\n", SIM_ERR_UNSUPPORTED, "Invalid command 'MEASURE'." },
+        { HDR "bit[2] c;\nqubit[2] q;\nC[0] = measure q[0];\n", SIM_ERR_UNSUPPORTED, "Invalid command 'C'." },
+        { HDR "qubit[2] q;\nxx q[0];\n", SIM_ERR_UNSUPPORTED, "Invalid command 'xx'." },
+        { HDR "qubit[2] q;\nrx q[0];\n", SIM_ERR_UNSUPPORTED, "Invalid command 'rx'." },
+        /* a statement that works on the circuit, before there is one */
+        { HDR "for int i in [1:2] {\n", SIM_ERR_SYNTAX, "Circuit not initialized." },
+        { HDR "}\n", SIM_ERR_SYNTAX, "Circuit not initialized." },
+        { HDR "bit[2] c;\nmeasure q[0] -> c[0];\n", SIM_ERR_SYNTAX, "Circuit not initialized." },
+        { HDR "bit[2] c;\nc[0] = measure q[0];\n", SIM_ERR_SYNTAX, "Circuit not initialized." },
+        { HDR "QREG q[2];\n", SIM_ERR_SYNTAX, "Circuit not initialized." },
+        { HDR "qubit[2] q;\nCREG c[2];\n", SIM_ERR_UNSUPPORTED, "Invalid command 'CREG'." },
+        /* the whole text of the rotation errors: the gate's name comes from
+         * the table, the command as it was written */
+        { HDR "qubit[1] q;\nRX() q[0];\n", SIM_ERR_SYNTAX, "Invalid rx angle in command 'RX()'." },
+        { HDR "qubit[1] q;\nRy(pi/0) q[0];\n", SIM_ERR_SYNTAX, "Invalid ry angle in command 'Ry(pi/0)'." },
+        { HDR "qubit[1] q;\nrz(1 q[0];\n", SIM_ERR_SYNTAX, "Invalid rz angle in command 'rz(1'." },
+        { HDR "qubit[1] q;\nfor int i in [1:2] {\nRX(0.3) q[0];\n}\n",
+          SIM_ERR_UNSUPPORTED, "Arbitrary-angle rx is not supported inside symbolic loops (only rx(pi/2) has a symbolic form); command 'RX(0.3)'.", true },
+        { HDR "qubit[1] q;\nfor int i in [1:2] {\nry(0.3) q[0];\n}\n",
+          SIM_ERR_UNSUPPORTED, "Arbitrary-angle ry is not supported inside symbolic loops (only ry(pi/2) has a symbolic form); command 'ry(0.3)'.", true },
+        { HDR "qubit[1] q;\nfor int i in [1:2] {\nRz(0.3) q[0];\n}\n",
+          SIM_ERR_UNSUPPORTED, "Arbitrary-angle rz is not supported inside symbolic loops; command 'Rz(0.3)'.", true },
+    };
+    for (size_t i = 0; i < sizeof(INVALID) / sizeof(INVALID[0]); i++) {
+        FILE *f = qasm_stream(INVALID[i].qasm);
+        qBDD circ;
+        sim_info_t info;
+        sim_status_t got = run(f, INVALID[i].symbolic, &circ, &info);
+        fclose(f);
+        TEST_ASSERT_MSG(got == INVALID[i].want && strcmp(info.error, INVALID[i].msg) == 0, info.error);
+        TEST_ASSERT(qBDD_isFalse(circ));
+        free_sim_info(&info);
+    }
+}
+
 #ifdef __GLIBC__
 /*
  * fopencookie needs _GNU_SOURCE on glibc before 2.39 (it was __USE_GNU, now
@@ -747,6 +880,7 @@ int main(void)
     test_null_arguments();
     test_gate_operands();
     test_valid_edges();
+    test_command_lookup();
 #ifdef __GLIBC__
     test_failing_seeks();
     test_read_error();

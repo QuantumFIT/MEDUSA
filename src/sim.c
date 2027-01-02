@@ -318,9 +318,9 @@ static bool get_q_idx(FILE *in, sim_info_t *info, uint32_t *out)
         return false;
     }
 
-    /* No "register not declared yet" check here: gate parsing sits inside
-     * `if (init)`, and the else branch already reports "Circuit not
-     * initialized". A guard here would be unreachable. */
+    /* No "register not declared yet" check here: every command that reads a
+     * qubit index has needs_init set in its table entry, and cmd_run reports
+     * "Circuit not initialized" for those. A guard here would be unreachable. */
     if (q >= (uint32_t)info->n_qubits) {
         return sim_error(info, SIM_ERR_SYNTAX,
                          "Invalid format - qubit index q[%u] is outside the declared "
@@ -459,27 +459,735 @@ static int skip_one_line_comments(int c, FILE *in, sim_info_t *info)
     return COMMENT_NONE;
 }
 
-/// In sim_file: record the error, then leave through the clean-up at its end
-#define FAIL(status, ...) do { sim_error(info, (status), __VA_ARGS__); goto fail; } while (0)
-/// In sim_file: leave through the clean-up if a parse helper reported an error
-#define TRY(call) do { if (!(call)) goto fail; } while (0)
+/* ===================== the parser: one handler per command =================
+ *
+ * sim_file reads the circuit command by command. Each command is looked up
+ * in a table (statements, then gates, below) and run by its handler; the
+ * handler reads the command's arguments and says how the statement ended.
+ * Whatever a run sets up is released in one place, at the end of sim_file.
+ */
+
+/// State of one sim_file run, shared by the command handlers
+typedef struct sim_parser {
+    FILE *in;
+    qBDD *circ;
+    const sim_flags_t *flags;
+    sim_info_t *info;
+
+    /// the command being run
+    char cmd[CMD_MAX_LEN];
+    /// name of the classical bit register (to detect OpenQASM 3 measurements)
+    char bit_reg[BIT_REG_ID_MAX_LEN];
+    /// the qubit register was declared and *circ built
+    bool init;
+    /// size of the bit register (0 = not declared yet)
+    int n_bits;
+
+    /// inside the body of a loop
+    bool is_loop;
+    /// where the loop's body starts, to run it again
+    fpos_t loop_start;
+    /// info->line at loop_start, restored on each rewind
+    size_t loop_start_line;
+    /// the loop's symbolic state (valid in a symbolic loop only)
+    mtbdd_symb_t symbc;
+    /// iterations left (the total number of iterations in a symbolic loop)
+    uint64_t iters;
+    struct timespec t_loop_start;
+    /// symexp_htab_init has run and needs the clean-up
+    bool symexp_live;
+} sim_parser_t;
+
+/// How a command handler left the statement
+typedef enum {
+    /// an error was recorded in info
+    CMD_FAIL,
+    /// done, the statement's end was read (or it has none, as a loop's braces)
+    CMD_DONE,
+    /// done, the rest of the statement up to its ';' is still to be skipped
+    CMD_REST,
+} cmd_result_t;
+
+struct cmd_entry;
+typedef cmd_result_t (*cmd_handler_t)(sim_parser_t *p, const struct cmd_entry *e);
+
+/// How a command is compared with a table entry's name
+typedef enum {
+    /// the same string
+    MATCH_EXACT,
+    /// the same string, ignoring case
+    MATCH_NOCASE,
+    /// starts with the name, ignoring case
+    MATCH_PREFIX_NOCASE,
+} cmd_match_t;
+
+/// One command of the input language
+typedef struct cmd_entry {
+    const char *name;
+    cmd_match_t match;
+    /// may only come after the qubit register declaration
+    bool needs_init;
+    cmd_handler_t handler;
+    /// single-qubit gates: the gate and its symbolic form
+    void (*gate)(qBDD *p_t, uint32_t xt);
+    void (*gate_symb)(qBDD *p_t, uint32_t xt);
+    /// rotations by an arbitrary angle: the gate, and a note for the error
+    /// about the missing symbolic form (what there is instead)
+    void (*gate_rot)(qBDD *p_t, uint32_t xt, double theta);
+    const char *rot_note;
+} cmd_entry_t;
+
+/// In a command handler: record the error and leave
+#define FAIL(status, ...) do { sim_error(p->info, (status), __VA_ARGS__); return CMD_FAIL; } while (0)
+/// In a command handler: leave if a parse helper reported an error
+#define TRY(call) do { if (!(call)) return CMD_FAIL; } while (0)
+
+/// True if gates are to be applied symbolically (inside a loop, with --symbolic)
+static inline bool in_symb_loop(const sim_parser_t *p)
+{
+    return p->flags->opt_symb && p->is_loop;
+}
+
+/// OPENQASM, include: nothing to do
+static cmd_result_t cmd_ignored(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)p;
+    (void)e;
+    return CMD_REST;
+}
+
+/// creg, bit: the classical bit register
+static cmd_result_t cmd_bit_register(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)e;
+    FILE *in = p->in;
+    sim_info_t *info = p->info;
+    if (p->n_bits != 0) {
+        FAIL(SIM_ERR_UNSUPPORTED, "Multiple bit register definitions encountered - currently not supported.");
+    }
+
+    uint32_t n;
+    TRY(get_q_num(in, info, &n));
+    p->n_bits = (int)n;
+    if (info->n_qubits != 0 && n != (uint32_t)info->n_qubits) { // != 0 check because maybe it's not initialized yet
+        FAIL(SIM_ERR_UNSUPPORTED, "Bit register size is different than the size of the qubit register - currently not supported.");
+    }
+
+    info->qubit_of_bit = my_malloc(n * sizeof(int));
+    for (uint32_t i=0; i < n; i++) {
+        (info->qubit_of_bit)[i] =  Q_NOT_MEASURED;
+    }
+
+    int c;
+    while (isspace(c = next_char(in, info))) { }
+    // Save the register name to detect measurements
+    do {
+        if (c == ';') {
+            return CMD_DONE; // end of command
+        }
+        else if (c == EOF) {
+            FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (bit register name expected).");
+        }
+        int len = strlen(p->bit_reg);  // Flawfinder: ignore (zero-initialized, filled below up to its size - 1)
+        if (len + 1 < BIT_REG_ID_MAX_LEN) {
+            p->bit_reg[len] = (char) c;
+        }
+        else {
+            FAIL(SIM_ERR_UNSUPPORTED, "Invalid bit register identifier (identifier is too long, max supported length is %d).", BIT_REG_ID_MAX_LEN-1);
+        }
+    } while (!isspace(c = next_char(in, info)));
+    return CMD_REST;
+}
+
+/// qreg, qubit: the qubit register; builds the circuit
+static cmd_result_t cmd_qubit_register(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)e;
+    sim_info_t *info = p->info;
+    if (p->init) {
+        FAIL(SIM_ERR_UNSUPPORTED, "Multiple qubit register definitions encountered - currently not supported.");
+    }
+
+    uint32_t n;
+    TRY(get_q_num(p->in, info, &n));
+    info->n_qubits = (int)n;
+    g_num_qubits = (int)n; // for norm tracking
+    if (p->n_bits != 0 && n != (uint32_t)p->n_bits) { // != 0 check because maybe it's not initialized yet
+        FAIL(SIM_ERR_UNSUPPORTED, "Bit register size is different than the size of the qubit register - currently not supported.");
+    }
+
+    circuit_init_interface(p->circ, n); /* returns already protected root */
+    p->init = true;
+    return CMD_REST;
+}
+
+/**
+ * Reads up to the '{' that opens a loop's body. Only whitespace and comments
+ * may stand between the range and the '{'. Anything else used to be skipped
+ * without a word - a gate there silently lost, or an empty loop's body taken
+ * as running to the next '}' with no '{' at all.
+ */
+static cmd_result_t loop_open_brace(sim_parser_t *p)
+{
+    int c;
+    while ((c = next_char(p->in, p->info)) != '{') {
+        if (c == EOF) {
+            FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file at the start of a loop.");
+        }
+        if (isspace(c)) {
+            continue;
+        }
+        int comment = skip_one_line_comments(c, p->in, p->info);
+        if (comment == COMMENT_INVALID) {
+            return CMD_FAIL;
+        }
+        if (comment == COMMENT_EOF) {
+            FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file at the start of a loop.");
+        }
+        if (comment == COMMENT_NONE) {
+            FAIL(SIM_ERR_SYNTAX, "Invalid loop syntax - expected '{' after the loop range, found '%c'.", c);
+        }
+    }
+    return CMD_DONE;
+}
+
+/**
+ * Skips the body of a loop with no iterations, unread, up to its '}'.
+ * Comments are skipped whole, so a '}' in one does not end it; any other '/'
+ * is a division, as in rx(pi/2), not a broken comment; a '{' is a nested
+ * loop, refused as everywhere else.
+ */
+static cmd_result_t loop_skip_body(sim_parser_t *p)
+{
+    FILE *in = p->in;
+    sim_info_t *info = p->info;
+    int c;
+    while ((c = next_char(in, info)) != '}') {
+        if (c == '/' && (c = next_char(in, info)) == '/') {
+            while ((c = next_char(in, info)) != '\n' && c != EOF) {}
+        }
+        if (c == EOF) {
+            FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (there is an unfinished loop).");
+        }
+        if (c == '}') {
+            break;          /* a '/' right before the '}' */
+        }
+        if (c == '{') {
+            /* As in a loop that runs: the inner '}' would end
+             * the skip, and the rest of the outer body run. */
+            FAIL(SIM_ERR_UNSUPPORTED, "Nested loops are not allowed, aborting.");
+        }
+    }
+    return CMD_DONE;
+}
+
+/// for: the start of a loop
+static cmd_result_t cmd_for(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)e;
+    sim_info_t *info = p->info;
+    if (p->is_loop) { // currently doesn't allow nested loops
+        FAIL(SIM_ERR_UNSUPPORTED, "Nested loops are not allowed, aborting.");
+    }
+    TRY(get_iters(p->in, info, &p->iters));
+    if (loop_open_brace(p) == CMD_FAIL) {
+        return CMD_FAIL;
+    }
+    if (p->iters == 0) {
+        return loop_skip_body(p);
+    }
+    p->is_loop = true;
+    if (p->flags->opt_symb) {
+        if (!p->symexp_live) {
+            symexp_htab_init(1LL<<17);
+            p->symexp_live = true;
+        }
+        symb_init(p->circ, &p->symbc);
+        MEDUSA_DBG(.cat = MEDUSA_DBG_SYMB, .evt = "loop_start", .where = "sim_file",
+                   .use_bdd = 1, .bdd = (int)*p->circ, .ref = medusa_dbg_bdd_ref((int)*p->circ),
+                   .is_false = qBDD_isFalse(*p->circ), .leaves = qBDD_leafcount(*p->circ),
+                   .use_n = 1, .n_qubits = info->n_qubits,
+                   .use_iters = 1, .iters = p->iters,
+                   .use_loop = 1, .loop_idx = (int)info->n_loops);
+    }
+    p->loop_start_line = info->line;
+    if (fgetpos(p->in, &p->loop_start) != 0) {
+        FAIL(SIM_ERR_STREAM, "Could not get the current position of the stream to mark the start of a loop.");
+    }
+    if (info->n_loops == info->t_len) {
+        sim_info_times_addsize(info, TIMES_RESIZE_COEF);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &p->t_loop_start);
+    return CMD_DONE; // ';' not expected
+}
+
+/// The end of a loop's body when the loop is run iteration by iteration
+static cmd_result_t loop_end_iterated(sim_parser_t *p)
+{
+    sim_info_t *info = p->info;
+    p->iters--;
+    if (!p->iters) {
+        struct timespec t_loop_finish;
+        p->is_loop = false;
+        clock_gettime(CLOCK_MONOTONIC, &t_loop_finish);
+        info->t_el_loop[info->n_loops] = get_time_el(p->t_loop_start, t_loop_finish);
+        info->n_loops++;
+    }
+    else { // next iteration
+        if (fsetpos(p->in, &p->loop_start) != 0) {
+            FAIL(SIM_ERR_STREAM, "Could not set a new position of the stream to start the next iteration.");
+        }
+        info->line = p->loop_start_line;
+    }
+    return CMD_DONE;
+}
+
+/// A symbolic loop whose last pass over the body gave the final update:
+/// evaluates it for all the iterations
+static void loop_symb_finish(sim_parser_t *p, rdata_t *rdata)
+{
+    sim_info_t *info = p->info;
+    qBDD *circ = p->circ;
+    struct timespec t_eval_start, t_loop_finish;
+
+    p->is_loop = false;
+    clock_gettime(CLOCK_MONOTONIC, &t_eval_start);
+    symb_eval(circ, &p->symbc, p->iters, rdata);
+    clock_gettime(CLOCK_MONOTONIC, &t_loop_finish);
+    info->t_el_loop[info->n_loops] = get_time_el(p->t_loop_start, t_loop_finish);
+    info->t_el_eval[info->n_loops] = get_time_el(t_eval_start, t_loop_finish);
+
+#ifdef MEDUSA_DEBUG
+    /* A full walk over the diagram, for the log only. */
+    {
+        double tp = PROB_TO_D(qBDD_total_prob(*circ, info->n_qubits));
+        MEDUSA_DBG(.cat = MEDUSA_DBG_NORM, .evt = "loop_done", .where = "sim_file",
+                   .use_bdd = 1, .bdd = (int)*circ,
+                   .ref = medusa_dbg_bdd_ref((int)*circ),
+                   .is_false = qBDD_isFalse(*circ),
+                   .leaves = qBDD_leafcount(*circ),
+                   .use_total = 1, .total = tp,
+                   .use_n = 1, .n_qubits = info->n_qubits,
+                   .use_iters = 1, .iters = p->iters,
+                   .use_loop = 1, .loop_idx = (int)info->n_loops);
+    }
+#endif
+
+    info->n_loops++;
+
+    if (g_norm_track_enabled) {
+        char label[32];
+        snprintf(label, sizeof(label), "LOOP (%lu iters)", (unsigned long)p->iters);
+        norm_track_record(label, *circ, g_num_qubits);
+    }
+}
+
+/// The end of a loop's body in a symbolic loop: refines the update, and
+/// either runs the body once more or evaluates the final update
+static cmd_result_t loop_end_symbolic(sim_parser_t *p)
+{
+    rdata_t *rdata = rdata_create(p->symbc.vm); // vm will be directly updated during refine
+    if (symb_refine(&p->symbc, rdata)) {
+        // is final result
+        loop_symb_finish(p, rdata);
+    }
+    else {
+        if (fsetpos(p->in, &p->loop_start) != 0) {
+            rdata_delete(rdata);
+            FAIL(SIM_ERR_STREAM, "Could not set a new position of the stream during symbolic simulation.");
+        }
+        p->info->line = p->loop_start_line;
+    }
+    rdata_delete(rdata);
+    return CMD_DONE;
+}
+
+/// }: the end of a loop's body
+static cmd_result_t cmd_loop_end(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)e;
+    if (!p->is_loop) {
+        FAIL(SIM_ERR_SYNTAX, "Invalid loop syntax - reached an unexpected end of a loop.");
+    }
+    // ';' not expected after either
+    return p->flags->opt_symb ? loop_end_symbolic(p) : loop_end_iterated(p);
+}
+
+/// measure q[i] -> c[j] (OpenQASM 2) or c[j] = measure q[i] (OpenQASM 3,
+/// where the command read is the bit register's name)
+static cmd_result_t cmd_measure(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)e;
+    FILE *in = p->in;
+    sim_info_t *info = p->info;
+    if (info->qubit_of_bit == NULL) {
+        FAIL(SIM_ERR_SYNTAX, "Measuring into an uninitialized bit register.");
+    }
+    /* qt is a qubit index and gets the qubit bound; ct is a
+     * *classical bit* index and gets the bit-register bound - the
+     * two registers are required to be the same size, so today these
+     * coincide, but checking ct against n_qubits
+     * would report "qubit index" for what the user wrote as a bit
+     * index. Indexed by bit, so a later measurement into the same
+     * bit replaces an earlier one, and a qubit can fill several
+     * bits. */
+    uint32_t qt, ct;
+    if ((strcmp(p->cmd, "measure") == 0)) {
+        TRY(get_q_idx(in, info, &qt));
+        TRY(get_c_idx(in, info, p->n_bits, &ct));
+    }
+    else {
+        TRY(get_c_idx(in, info, p->n_bits, &ct));
+        TRY(get_q_idx(in, info, &qt));
+    }
+
+    info->is_measure = true;
+    (info->qubit_of_bit)[ct] = (int)qt;
+    return CMD_REST;
+}
+
+/// A gate on one qubit that has a symbolic form: the entry says which
+static cmd_result_t cmd_gate_1q(sim_parser_t *p, const cmd_entry_t *e)
+{
+    uint32_t qt;
+    TRY(get_q_idx(p->in, p->info, &qt));
+    if (in_symb_loop(p)) {
+        e->gate_symb(&p->symbc.val, qt);
+    }
+    else {
+        e->gate(p->circ, qt);
+    }
+    return CMD_REST;
+}
+
+/// rx(angle), ry(angle), rz(angle): the angle is a part of the command
+static cmd_result_t cmd_gate_rotation(sim_parser_t *p, const cmd_entry_t *e)
+{
+    /* The entry's name is the gate's name and the '(', e.g. "rx(". */
+    const int name_len = (int)strlen(e->name) - 1;  // Flawfinder: ignore (a string literal of the table)
+    if (in_symb_loop(p)) {
+        FAIL(SIM_ERR_UNSUPPORTED, "Arbitrary-angle %.*s is not supported inside symbolic loops%s "
+                                  "command '%s'.", name_len, e->name, e->rot_note, p->cmd);
+    }
+    double angle;
+    if (!parse_rotation_cmd_angle(p->cmd, &angle)) {
+        FAIL(SIM_ERR_SYNTAX, "Invalid %.*s angle in command '%s'.", name_len, e->name, p->cmd);
+    }
+    uint32_t qt;
+    TRY(get_q_idx(p->in, p->info, &qt));
+    e->gate_rot(p->circ, qt, angle);
+    return CMD_REST;
+}
+
+static cmd_result_t cmd_gate_cx(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)e;
+    uint32_t qc;
+    TRY(get_q_idx(p->in, p->info, &qc));
+    uint32_t qt;
+    TRY(get_q_idx(p->in, p->info, &qt));
+    in_symb_loop(p) ? gate_symb_cnot(&p->symbc.val, qt, qc) : gate_cnot(p->circ, qt, qc);
+    return CMD_REST;
+}
+
+static cmd_result_t cmd_gate_cz(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)e;
+    uint32_t qc;
+    TRY(get_q_idx(p->in, p->info, &qc));
+    uint32_t qt;
+    TRY(get_q_idx(p->in, p->info, &qt));
+    if (qc == qt) {
+        FAIL(SIM_ERR_SYNTAX, "Invalid 'cz' gate - the control and the target qubit must differ.");
+    }
+    if (qc > qt) { // can swap as it is only a controlled rotation
+        uint32_t temp = qt;
+        qt = qc;
+        qc = temp;
+    }
+    in_symb_loop(p) ? gate_symb_cz(&p->symbc.val, qt, qc) : gate_cz(p->circ, qt, qc);
+    return CMD_REST;
+}
+
+static cmd_result_t cmd_gate_ccx(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)e;
+    uint32_t qc1;
+    TRY(get_q_idx(p->in, p->info, &qc1));
+    uint32_t qc2;
+    TRY(get_q_idx(p->in, p->info, &qc2));
+    uint32_t qt;
+    TRY(get_q_idx(p->in, p->info, &qt));
+    in_symb_loop(p) ? gate_symb_toffoli(&p->symbc.val, qt, qc1, qc2) : gate_toffoli(p->circ, qt, qc1, qc2);
+    return CMD_REST;
+}
+
+/**
+ * Reads the control qubits and the target qubit of an mcx gate into qparams,
+ * up to and including the ';' that ends the statement.
+ */
+static cmd_result_t mcx_read_qubits(sim_parser_t *p, qparam_list_t *qparams)
+{
+    FILE *in = p->in;
+    sim_info_t *info = p->info;
+    while(true) {
+        uint32_t q;
+        TRY(get_q_idx(in, info, &q));
+        qparam_list_insert_first(qparams, q);
+        int c = next_char(in, info);
+        while (isspace(c)) {
+            c = next_char(in, info);
+        }
+
+        if (c == ',') {
+            continue; // additional qubit indices are present in the file
+        }
+        else if (c == ';') {
+            return CMD_DONE; // all qubit parameters loaded
+        }
+        else {
+            FAIL(SIM_ERR_SYNTAX, "Invalid 'mcx' gate syntax.");
+        }
+    }
+}
+
+/// mcx: supports 2 and 3 control qubits
+static cmd_result_t cmd_gate_mcx(sim_parser_t *p, const cmd_entry_t *e)
+{
+    (void)e;
+    qparam_list_t* qparams = qparam_list_create();
+    cmd_result_t res = mcx_read_qubits(p, qparams);
+    if (res != CMD_FAIL) {
+        in_symb_loop(p) ? gate_symb_mcx(&p->symbc.val, qparams) : gate_mcx(p->circ, qparams);
+    }
+    qparam_list_del(qparams);
+    return res; // ';' already encountered
+}
+
+#undef FAIL
+#undef TRY
+
+/// Statements: compared exactly. The declarations may come before the qubit
+/// register; everything else needs the circuit.
+static const cmd_entry_t statements[] = {
+    { .name = "OPENQASM", .handler = cmd_ignored },
+    { .name = "include",  .handler = cmd_ignored },
+    { .name = "creg",     .handler = cmd_bit_register },
+    { .name = "bit",      .handler = cmd_bit_register },
+    { .name = "qreg",     .handler = cmd_qubit_register },
+    { .name = "qubit",    .handler = cmd_qubit_register },
+    { .name = "for",      .needs_init = true, .handler = cmd_for },
+    { .name = "}",        .needs_init = true, .handler = cmd_loop_end },
+    { .name = "measure",  .needs_init = true, .handler = cmd_measure },
+};
+
+/// OpenQASM 3 measurement, c[j] = measure q[i]: the command is the name of
+/// the bit register, which is only known once the input declares it
+static const cmd_entry_t measure_into_bit = {
+    .name = "<bit register>", .needs_init = true, .handler = cmd_measure,
+};
+
+#define GATE_1Q(str, fn) \
+    { .name = (str), .match = MATCH_NOCASE, .needs_init = true, .handler = cmd_gate_1q, \
+      .gate = gate_##fn, .gate_symb = gate_symb_##fn }
+#define GATE_ROT(str, fn, note) \
+    { .name = (str), .match = MATCH_PREFIX_NOCASE, .needs_init = true, .handler = cmd_gate_rotation, \
+      .gate_rot = (fn), .rot_note = (note) }
+#define GATE(str, fn) \
+    { .name = (str), .match = MATCH_NOCASE, .needs_init = true, .handler = (fn) }
+
+/// Gates: compared ignoring case, the first match wins. rx(pi/2) and ry(pi/2)
+/// stand before the rotations by an arbitrary angle, which match by prefix.
+static const cmd_entry_t gates[] = {
+    GATE_1Q("x", x),
+    GATE_1Q("y", y),
+    GATE_1Q("z", z),
+    GATE_1Q("h", h),
+    GATE_1Q("s", s),
+    GATE_1Q("t", t),
+    GATE_1Q("tdg", tdg),
+    GATE_1Q("rx(pi/2)", rx_pihalf),
+    GATE_1Q("ry(pi/2)", ry_pihalf),
+    GATE_ROT("rx(", gate_rx, " (only rx(pi/2) has a symbolic form);"),
+    GATE_ROT("ry(", gate_ry, " (only ry(pi/2) has a symbolic form);"),
+    GATE_ROT("rz(", gate_rz, ";"),
+    GATE("cx", cmd_gate_cx),
+    GATE("cz", cmd_gate_cz),
+    GATE("ccx", cmd_gate_ccx),
+    GATE("mcx", cmd_gate_mcx),
+};
+
+#undef GATE_1Q
+#undef GATE_ROT
+#undef GATE
+
+static bool cmd_matches(const cmd_entry_t *e, const char *cmd)
+{
+    if (e->match == MATCH_EXACT) {
+        return strcmp(cmd, e->name) == 0;
+    }
+    if (e->match == MATCH_NOCASE) {
+        return strcasecmp(cmd, e->name) == 0;
+    }
+    // MATCH_PREFIX_NOCASE
+    size_t len = strlen(e->name);  // Flawfinder: ignore (a string literal of the table)
+    return strncasecmp(cmd, e->name, len) == 0;
+}
+
+static const cmd_entry_t* cmd_find_in(const cmd_entry_t *table, size_t n, const char *cmd)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (cmd_matches(&table[i], cmd)) {
+            return &table[i];
+        }
+    }
+    return NULL;
+}
+
+/// Returns the entry of the parser's current command, NULL if there is none.
+/// A statement comes before the bit register's name, and that before a gate.
+static const cmd_entry_t* cmd_find(const sim_parser_t *p)
+{
+    const cmd_entry_t *e = cmd_find_in(statements, sizeof(statements) / sizeof(statements[0]), p->cmd);
+    if (e != NULL) {
+        return e;
+    }
+    if (strcmp(p->cmd, p->bit_reg) == 0) {
+        return &measure_into_bit;
+    }
+    return cmd_find_in(gates, sizeof(gates) / sizeof(gates[0]), p->cmd);
+}
+
+/// Runs the parser's current command
+static cmd_result_t cmd_run(sim_parser_t *p)
+{
+    const cmd_entry_t *e = cmd_find(p);
+    if (e != NULL && !e->needs_init) {
+        return e->handler(p, e);
+    }
+    if (!p->init) {
+        sim_error(p->info, SIM_ERR_SYNTAX, "Circuit not initialized.");
+        return CMD_FAIL;
+    }
+    if (e == NULL) {
+        sim_error(p->info, SIM_ERR_UNSUPPORTED, "Invalid command '%s'.", p->cmd);
+        return CMD_FAIL;
+    }
+    return e->handler(p, e);
+}
+
+/// What cmd_read found
+typedef enum {
+    /// a command, now in the parser's cmd
+    READ_CMD,
+    /// a comment, which was skipped
+    READ_COMMENT,
+    /// the end of the input
+    READ_END,
+    /// an error, recorded in info
+    READ_FAIL,
+} cmd_read_t;
+
+/**
+ * Reads the next command (the first word of a statement) into p->cmd.
+ */
+static cmd_read_t cmd_read(sim_parser_t *p)
+{
+    char *cmd = p->cmd;
+    FILE *in = p->in;
+    sim_info_t *info = p->info;
+    int c = next_char(in, info);
+    while (isspace(c)) {
+        c = next_char(in, info);
+    }
+    if (c == EOF) {
+        return READ_END;
+    }
+
+    // Skip one-line comments
+    int comment_check = skip_one_line_comments(c, in, info);
+    if (comment_check == COMMENT_EOF) {
+        return READ_END;
+    }
+    else if (comment_check == COMMENT_SKIPPED) {
+        return READ_COMMENT;
+    }
+    else if (comment_check == COMMENT_INVALID) {
+        return READ_FAIL;
+    }
+
+    // Load the command
+    int len = 0;
+    do {
+        if (c == EOF) {
+            sim_error(info, SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file when loading a command.");
+            return READ_FAIL;
+        }
+        if (len + 1 >= CMD_MAX_LEN) {
+            sim_error(info, SIM_ERR_UNSUPPORTED, "Invalid command (command too long).");
+            return READ_FAIL;
+        }
+        /* A NUL byte in the input is dropped: it would end the string here,
+         * and hide the rest of the command from the lookup and from an error
+         * message. */
+        if (c != '\0') {
+            cmd[len++] = (char) c;
+        }
+    } while (!isspace(c = next_char(in, info)) && (c != '['));
+    cmd[len] = '\0';
+    /* The loop above ends only on whitespace or '[': an EOF is reported
+     * inside it, as an end of file while loading the command. */
+    if (c == '[') {
+        // get_q_num() needs to see '[' (needed because of OpenQASM 3 new syntax)
+        ungetc(c, in);
+    }
+    else if (c == '\n') {
+        /* The command ended its line: leave the newline unread, so that
+         * an error about the command (an unknown one, a stray '}') names
+         * the command's line, not the next. It is read again, and counted
+         * once, as whitespace before the next command. */
+        ungetc(c, in);
+        info->line--;
+    }
+    return READ_CMD;
+}
+
+/// Skips all remaining characters of the current statement, its ';' included
+static bool skip_statement_rest(sim_parser_t *p)
+{
+    int c;
+    while ((c = next_char(p->in, p->info)) != ';') {
+        if (c == EOF) {
+            return sim_error(p->info, SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (expected ';' to end the current line).");
+        }
+    }
+    return true;
+}
+
+/// Reads and runs the commands up to the end of the input. Returns false if
+/// an error stopped it (the error is in info).
+static bool parse_commands(sim_parser_t *p)
+{
+    for (;;) {
+        cmd_read_t rd = cmd_read(p);
+        if (rd == READ_END) {
+            return true;
+        }
+        if (rd == READ_FAIL) {
+            return false;
+        }
+        if (rd == READ_COMMENT) {
+            continue;
+        }
+        cmd_result_t res = cmd_run(p);
+        if (res == CMD_FAIL || (res == CMD_REST && !skip_statement_rest(p))) {
+            return false;
+        }
+    }
+}
 
 sim_status_t sim_file(FILE *in, qBDD *circ, const sim_flags_t *flags, sim_info_t *info)
 {
-    int c;
-    char cmd[CMD_MAX_LEN]; // initialized to 0s in the loop
-    char bit_reg[BIT_REG_ID_MAX_LEN] = {0};
-    bool init = false;
-    int n_bits = 0;
-
-    bool is_loop = false;
-    fpos_t loop_start;
-    size_t loop_start_line = 0; // info->line at loop_start, restored on each rewind
-    mtbdd_symb_t symbc;
-    uint64_t iters;
-    struct timespec t_loop_start, t_loop_finish, t_eval_start;
-    bool symexp_live = false; // symexp_htab_init has run and needs the clean-up
-
     /* A NULL here is a bug in the caller, not bad input, so it is an assert
      * rather than an error status. */
     assert(in != NULL);
@@ -487,497 +1195,59 @@ sim_status_t sim_file(FILE *in, qBDD *circ, const sim_flags_t *flags, sim_info_t
     assert(flags != NULL);
     assert(info != NULL);
 
-    /* No circuit until the qubit declaration builds one: every early return
+    sim_parser_t p = { .in = in, .circ = circ, .flags = flags, .info = info };
+
+    /* No circuit until the qubit declaration builds one: every error
      * below leaves *circ as the contract in sim.h says, whatever the caller
      * passed in. */
     *circ = qBDD_false();
     info->status = SIM_OK;
     info->error[0] = '\0';
     info->line = 1;
-    while ((c = next_char(in, info)) != EOF) {
-        for (int i=0; i < CMD_MAX_LEN; i++) {
-            cmd[i] = '\0';
-        }
 
-        while (isspace(c)) {
-            c = next_char(in, info);
-        }
+    bool ok = parse_commands(&p);
 
-        if (c == EOF) {
-            break;
-        }
-
-        // Skip one-line comments
-        int comment_check = skip_one_line_comments(c, in, info);
-        if (comment_check == COMMENT_EOF) {
-            break;
-        }
-        else if (comment_check == COMMENT_SKIPPED) {
-            continue;
-        }
-        else if (comment_check == COMMENT_INVALID) {
-            goto fail;
-        }
-
-        // Load the command
-        do {
-            if (c == EOF) {
-                FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file when loading a command.");
-            }
-            int len = strlen(cmd);
-            if (len + 1 < CMD_MAX_LEN) {
-                cmd[len] = (char) c;
-            }
-            else {
-                FAIL(SIM_ERR_UNSUPPORTED, "Invalid command (command too long).");
-            }
-        } while (!isspace(c = next_char(in, info)) && (c != '['));
-        /* The loop above ends only on whitespace or '[': an EOF is reported
-         * inside it, as an end of file while loading the command. */
-        if (c == '[') {
-            // get_q_num() needs to see '[' (needed because of OpenQASM 3 new syntax)
-            ungetc(c, in);
-        }
-        else if (c == '\n') {
-            /* The command ended its line: leave the newline unread, so that
-             * an error about the command (an unknown one, a stray '}') names
-             * the command's line, not the next. It is read again, and counted
-             * once, as whitespace before the next command. */
-            ungetc(c, in);
-            info->line--;
-        }
-
-        // Identify the command
-        if (strcmp(cmd, "OPENQASM") == 0) {}
-        else if (strcmp(cmd, "include") == 0) {}
-        else if ((strcmp(cmd, "creg") == 0) || (strcmp(cmd, "bit") == 0)) {
-            if (n_bits != 0) {
-                FAIL(SIM_ERR_UNSUPPORTED, "Multiple bit register definitions encountered - currently not supported.");
-            }
-
-            uint32_t n;
-            TRY(get_q_num(in, info, &n));
-            n_bits = (int)n;
-            if (info->n_qubits != 0 && n != (uint32_t)info->n_qubits) { // != 0 check because maybe it's not initialized yet
-                FAIL(SIM_ERR_UNSUPPORTED, "Bit register size is different than the size of the qubit register - currently not supported.");
-            }
-
-            info->qubit_of_bit = my_malloc(n * sizeof(int));
-            for (uint32_t i=0; i < n; i++) {
-                (info->qubit_of_bit)[i] =  Q_NOT_MEASURED;
-            }
-
-            while (isspace(c = next_char(in, info))) { }
-            // Save the register name to detect measurements
-            do {
-                if (c == ';') {
-                    break; // continue needs to be outside of the loop
-                }
-                else if (c == EOF) {
-                    FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (bit register name expected).");
-                }
-                int len = strlen(bit_reg);
-                if (len + 1 < BIT_REG_ID_MAX_LEN) {
-                    bit_reg[len] = (char) c;
-                }
-                else {
-                    FAIL(SIM_ERR_UNSUPPORTED, "Invalid bit register identifier (identifier is too long, max supported length is %d).", BIT_REG_ID_MAX_LEN-1);
-                }
-            } while (!isspace(c = next_char(in, info)));
-            if (c == ';') {
-                continue; // end of command
-            }
-        }
-        else if ((strcmp(cmd, "qreg") == 0) || (strcmp(cmd, "qubit") == 0)) {
-            if (init) {
-                FAIL(SIM_ERR_UNSUPPORTED, "Multiple qubit register definitions encountered - currently not supported.");
-            }
-
-            uint32_t n;
-            TRY(get_q_num(in, info, &n));
-            info->n_qubits = (int)n;
-            g_num_qubits = (int)n; // for norm tracking
-            if (n_bits != 0 && n != (uint32_t)n_bits) { // != 0 check because maybe it's not initialized yet
-                FAIL(SIM_ERR_UNSUPPORTED, "Bit register size is different than the size of the qubit register - currently not supported.");
-            }
-
-            circuit_init_interface(circ, n); /* returns already protected root */
-            init = true;
-        }
-        else if (init) {
-            if (strcmp(cmd, "for") == 0) {
-                if (is_loop) { // currently doesn't allow nested loops
-                    FAIL(SIM_ERR_UNSUPPORTED, "Nested loops are not allowed, aborting.");
-                }
-                TRY(get_iters(in, info, &iters));
-                /* Only whitespace and comments may stand between the range and
-                 * the '{'. Anything else used to be skipped without a word -
-                 * a gate there silently lost, or an empty loop's body taken as
-                 * running to the next '}' with no '{' at all. */
-                while ((c = next_char(in, info)) != '{') {
-                    if (c == EOF) {
-                        FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file at the start of a loop.");
-                    }
-                    if (isspace(c)) {
-                        continue;
-                    }
-                    int comment = skip_one_line_comments(c, in, info);
-                    if (comment == COMMENT_INVALID) {
-                        goto fail;
-                    }
-                    if (comment == COMMENT_EOF) {
-                        FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file at the start of a loop.");
-                    }
-                    if (comment == COMMENT_NONE) {
-                        FAIL(SIM_ERR_SYNTAX, "Invalid loop syntax - expected '{' after the loop range, found '%c'.", c);
-                    }
-                }
-                if (iters == 0) {
-                    /* Skip the body unread up to its '}'. Comments are skipped
-                     * whole, so a '}' in one does not end it; any other '/' is
-                     * a division, as in rx(pi/2), not a broken comment; a '{'
-                     * is a nested loop, refused as everywhere else. */
-                    while ((c = next_char(in, info)) != '}') {
-                        if (c == '/' && (c = next_char(in, info)) == '/') {
-                            while ((c = next_char(in, info)) != '\n' && c != EOF) {}
-                        }
-                        if (c == EOF) {
-                            FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (there is an unfinished loop).");
-                        }
-                        if (c == '}') {
-                            break;          /* a '/' right before the '}' */
-                        }
-                        if (c == '{') {
-                            /* As in a loop that runs: the inner '}' would end
-                             * the skip, and the rest of the outer body run. */
-                            FAIL(SIM_ERR_UNSUPPORTED, "Nested loops are not allowed, aborting.");
-                        }
-                    }
-                    continue;
-                }
-                is_loop = true;
-                if (flags->opt_symb) {
-                    if (!symexp_live) {
-                        symexp_htab_init(1LL<<17);
-                        symexp_live = true;
-                    }
-                    symb_init(circ, &symbc);
-                    MEDUSA_DBG(.cat = MEDUSA_DBG_SYMB, .evt = "loop_start", .where = "sim_file",
-                               .use_bdd = 1, .bdd = (int)*circ, .ref = medusa_dbg_bdd_ref((int)*circ),
-                               .is_false = qBDD_isFalse(*circ), .leaves = qBDD_leafcount(*circ),
-                               .use_n = 1, .n_qubits = info->n_qubits,
-                               .use_iters = 1, .iters = iters,
-                               .use_loop = 1, .loop_idx = (int)info->n_loops);
-                }
-                loop_start_line = info->line;
-                if (fgetpos(in, &loop_start) != 0) {
-                    FAIL(SIM_ERR_STREAM, "Could not get the current position of the stream to mark the start of a loop.");
-                }
-                if (info->n_loops == info->t_len) {
-                    sim_info_times_addsize(info, TIMES_RESIZE_COEF);
-                }
-                clock_gettime(CLOCK_MONOTONIC, &t_loop_start);
-                continue; // ';' not expected
-            }
-            else if (strcmp(cmd, "}") == 0) {
-                if (!is_loop) {
-                    FAIL(SIM_ERR_SYNTAX, "Invalid loop syntax - reached an unexpected end of a loop.");
-                }
-                if (!flags->opt_symb) {
-                    iters--;
-                    if (!iters) {
-                        is_loop = false;
-                        clock_gettime(CLOCK_MONOTONIC, &t_loop_finish); 
-                        // must be here because after if-else also the not finished loops appear
-                        info->t_el_loop[info->n_loops] = get_time_el(t_loop_start, t_loop_finish);
-                        info->n_loops++;
-                    }
-                    else { // next iteration
-                        if (fsetpos(in, &loop_start) != 0) {
-                            FAIL(SIM_ERR_STREAM, "Could not set a new position of the stream to start the next iteration.");
-                        }
-                        info->line = loop_start_line;
-                    }
-                }
-                else {
-                    rdata_t *rdata = rdata_create(symbc.vm); // vm will be directly updated during refine
-                    if (symb_refine(&symbc, rdata)) {
-                        // is final result
-                        is_loop = false;
-                        clock_gettime(CLOCK_MONOTONIC, &t_eval_start);
-                        symb_eval(circ, &symbc, iters, rdata);
-                        clock_gettime(CLOCK_MONOTONIC, &t_loop_finish);
-                        info->t_el_loop[info->n_loops] = get_time_el(t_loop_start, t_loop_finish);
-                        info->t_el_eval[info->n_loops] = get_time_el(t_eval_start, t_loop_finish);
-
-#ifdef MEDUSA_DEBUG
-                        /* A full walk over the diagram, for the log only. */
-                        {
-                            double tp = PROB_TO_D(qBDD_total_prob(*circ, info->n_qubits));
-                            MEDUSA_DBG(.cat = MEDUSA_DBG_NORM, .evt = "loop_done", .where = "sim_file",
-                                       .use_bdd = 1, .bdd = (int)*circ,
-                                       .ref = medusa_dbg_bdd_ref((int)*circ),
-                                       .is_false = qBDD_isFalse(*circ),
-                                       .leaves = qBDD_leafcount(*circ),
-                                       .use_total = 1, .total = tp,
-                                       .use_n = 1, .n_qubits = info->n_qubits,
-                                       .use_iters = 1, .iters = iters,
-                                       .use_loop = 1, .loop_idx = (int)info->n_loops);
-                        }
-#endif
-
-                        info->n_loops++;
-
-                        if (g_norm_track_enabled) {
-                            char label[32];
-                            snprintf(label, sizeof(label), "LOOP (%lu iters)", (unsigned long)iters);
-                            norm_track_record(label, *circ, g_num_qubits);
-                        }
-                    }
-                    else {
-                        if (fsetpos(in, &loop_start) != 0) {
-                            rdata_delete(rdata);
-                            FAIL(SIM_ERR_STREAM, "Could not set a new position of the stream during symbolic simulation.");
-                        }
-                        info->line = loop_start_line;
-                    }
-                    rdata_delete(rdata);
-                }
-                continue; // ';' not expected
-            }
-            else if ((strcmp(cmd, "measure") == 0) || (strcmp(cmd, bit_reg) == 0)) {
-                if (info->qubit_of_bit == NULL) {
-                    FAIL(SIM_ERR_SYNTAX, "Measuring into an uninitialized bit register.");
-                }
-                /* qt is a qubit index and gets the qubit bound; ct is a
-                 * *classical bit* index and gets the bit-register bound - the
-                 * two registers are required to be the same size just above,
-                 * so today these coincide, but checking ct against n_qubits
-                 * would report "qubit index" for what the user wrote as a bit
-                 * index. Indexed by bit, so a later measurement into the same
-                 * bit replaces an earlier one, and a qubit can fill several
-                 * bits. */
-                uint32_t qt, ct;
-                if ((strcmp(cmd, "measure") == 0)) {
-                    TRY(get_q_idx(in, info, &qt));
-                    TRY(get_c_idx(in, info, n_bits, &ct));
-                }
-                else {
-                    TRY(get_c_idx(in, info, n_bits, &ct));
-                    TRY(get_q_idx(in, info, &qt));
-                }
-                
-                info->is_measure = true;
-                (info->qubit_of_bit)[ct] = (int)qt;
-            }
-            else if (strcasecmp(cmd, "x") == 0) {
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_x(&symbc.val, qt) : gate_x(circ, qt);
-            }
-            else if (strcasecmp(cmd, "y") == 0) {
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_y(&symbc.val, qt) : gate_y(circ, qt);
-            }
-            else if (strcasecmp(cmd, "z") == 0) {
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_z(&symbc.val, qt) : gate_z(circ, qt);
-            }
-            else if (strcasecmp(cmd, "h") == 0) {
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_h(&symbc.val, qt) : gate_h(circ, qt);
-            }
-            else if (strcasecmp(cmd, "s") == 0) {
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_s(&symbc.val, qt) : gate_s(circ, qt);
-            }
-            else if (strcasecmp(cmd, "t") == 0) {
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_t(&symbc.val, qt) : gate_t(circ, qt);
-            }
-            else if (strcasecmp(cmd, "tdg") == 0) {
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_tdg(&symbc.val, qt) : gate_tdg(circ, qt);
-            }
-            else if (strcasecmp(cmd, "rx(pi/2)") == 0) {
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_rx_pihalf(&symbc.val, qt) : gate_rx_pihalf(circ, qt);
-            }
-            else if (strcasecmp(cmd, "ry(pi/2)") == 0) {
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_ry_pihalf(&symbc.val, qt) : gate_ry_pihalf(circ, qt);
-            }
-            else if (strncasecmp(cmd, "rx(", 3) == 0 && strcasecmp(cmd, "rx(pi/2)") != 0) {
-                if (flags->opt_symb && is_loop) {
-                    FAIL(SIM_ERR_UNSUPPORTED, "Arbitrary-angle rx is not supported inside symbolic loops "
-                                              "(only rx(pi/2) has a symbolic form); command '%s'.", cmd);
-                }
-                double angle;
-                if (!parse_rotation_cmd_angle(cmd, &angle)) {
-                    FAIL(SIM_ERR_SYNTAX, "Invalid rx angle in command '%s'.", cmd);
-                }
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                gate_rx(circ, qt, angle);
-            }
-            else if (strncasecmp(cmd, "ry(", 3) == 0 && strcasecmp(cmd, "ry(pi/2)") != 0) {
-                if (flags->opt_symb && is_loop) {
-                    FAIL(SIM_ERR_UNSUPPORTED, "Arbitrary-angle ry is not supported inside symbolic loops "
-                                              "(only ry(pi/2) has a symbolic form); command '%s'.", cmd);
-                }
-                double angle;
-                if (!parse_rotation_cmd_angle(cmd, &angle)) {
-                    FAIL(SIM_ERR_SYNTAX, "Invalid ry angle in command '%s'.", cmd);
-                }
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                gate_ry(circ, qt, angle);
-            }
-            else if (strncasecmp(cmd, "rz(", 3) == 0) {
-                if (flags->opt_symb && is_loop) {
-                    FAIL(SIM_ERR_UNSUPPORTED, "Arbitrary-angle rz is not supported inside symbolic loops; "
-                                              "command '%s'.", cmd);
-                }
-                double angle;
-                if (!parse_rotation_cmd_angle(cmd, &angle)) {
-                    FAIL(SIM_ERR_SYNTAX, "Invalid rz angle in command '%s'.", cmd);
-                }
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                gate_rz(circ, qt, angle);
-            }
-            else if (strcasecmp(cmd, "cx") == 0) {
-                uint32_t qc;
-                TRY(get_q_idx(in, info, &qc));
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_cnot(&symbc.val, qt, qc) : gate_cnot(circ, qt, qc);
-            }
-            else if (strcasecmp(cmd, "cz") == 0) {
-                uint32_t qc;
-                TRY(get_q_idx(in, info, &qc));
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                if (qc == qt) {
-                    FAIL(SIM_ERR_SYNTAX, "Invalid 'cz' gate - the control and the target qubit must differ.");
-                }
-                if (qc > qt) { // can swap as it is only a controlled rotation
-                    uint32_t temp = qt;
-                    qt = qc;
-                    qc = temp;
-                }
-                (flags->opt_symb && is_loop)? gate_symb_cz(&symbc.val, qt, qc) : gate_cz(circ, qt, qc);
-            }
-            else if (strcasecmp(cmd, "ccx") == 0) {
-                uint32_t qc1;
-                TRY(get_q_idx(in, info, &qc1));
-                uint32_t qc2;
-                TRY(get_q_idx(in, info, &qc2));
-                uint32_t qt;
-                TRY(get_q_idx(in, info, &qt));
-                (flags->opt_symb && is_loop)? gate_symb_toffoli(&symbc.val, qt, qc1, qc2) : gate_toffoli(circ, qt, qc1, qc2);
-            }
-            else if (strcasecmp(cmd, "mcx") == 0) { // supports 2 and 3 control qubits
-                qparam_list_t* qparams = qparam_list_create();
-                
-                // Read all control qubits and the target qubit and save it in qparams
-                while(true) {
-                    uint32_t q;
-                    if (!get_q_idx(in, info, &q)) {
-                        qparam_list_del(qparams);
-                        goto fail;
-                    }
-                    qparam_list_insert_first(qparams, q);
-                    c = next_char(in, info);
-                    while (isspace(c)) {
-                        c = next_char(in, info);
-                    }
-
-                    if (c == ',') {
-                        continue; // additional qubit indices are present in the file
-                    }
-                    else if (c == ';') {
-                        break; // all qubit parameters loaded
-                    }
-                    else {
-                        qparam_list_del(qparams);
-                        FAIL(SIM_ERR_SYNTAX, "Invalid 'mcx' gate syntax.");
-                    }
-                }
-
-                (flags->opt_symb && is_loop)? gate_symb_mcx(&symbc.val, qparams) : gate_mcx(circ, qparams);
-                
-                qparam_list_del(qparams);
-                continue; // ';' already encountered
-            }
-            else {
-                FAIL(SIM_ERR_UNSUPPORTED, "Invalid command '%s'.", cmd);
-            }
-        }
-        else {
-            FAIL(SIM_ERR_SYNTAX, "Circuit not initialized.");
-        }
-
-        // Skip all remaining characters on the currently read line
-        while ((c = next_char(in, info)) != ';') {
-            if (c == EOF) {
-                FAIL(SIM_ERR_SYNTAX, "Invalid format - reached an unexpected end of file (expected ';' to end the current line).");
-            }
-        }
-    } // while
-
-    /* next_char returns EOF for a failed read too. Ending the loop there is
+    /* next_char returns EOF for a failed read too. Ending the parse there is
      * only right at the real end of the input; after a read error, what was
      * read is a truncated circuit, not the circuit. */
-    if (ferror(in)) {
-        FAIL(SIM_ERR_STREAM, "A read error occurred on the input stream.");
+    if (ok && ferror(in)) {
+        ok = sim_error(info, SIM_ERR_STREAM, "A read error occurred on the input stream.");
     }
 
-    /* Falling out of the parse loop with a loop still open means the file
+    /* The input ending with a loop still open means the file
      * ended inside a `for` body. Before issue #13 this was silently accepted
      * and the loop dropped, so a truncated circuit simulated as though the
      * missing gates were never meant to be there - a wrong answer with no
      * indication. */
-    if (is_loop) {
-        FAIL(SIM_ERR_SYNTAX, "Invalid format - reached the end of the file inside a loop "
-                             "(missing '}').");
+    if (ok && p.is_loop) {
+        ok = sim_error(info, SIM_ERR_SYNTAX, "Invalid format - reached the end of the file inside a loop "
+                                             "(missing '}').");
     }
 
-    if (symexp_live) {
-        symexp_htab_clear();
-        symexp_htab_delete();
-    }
-    if (!init) {
-        info->status = SIM_NO_CIRCUIT;
-    }
-    return info->status;
-
-fail:
     /* A read that failed mid-statement looks like an early end of input to
      * the parse helpers (a syntax error, say in parse_num). The stream error
      * is the real cause; report that instead. */
-    if (ferror(in) && info->status != SIM_ERR_STREAM) {
+    if (!ok && ferror(in) && info->status != SIM_ERR_STREAM) {
         sim_error(info, SIM_ERR_STREAM, "A read error occurred on the input stream.");
     }
-    /* Release what this run set up, so that the caller can go on (and run
-     * another circuit) after an error, as a library has to. */
-    if (is_loop && flags->opt_symb) {
-        symb_abort(&symbc);
+
+    /* The one clean-up. After an error it releases what this run set up, so
+     * that the caller can go on (and run another circuit), as a library has
+     * to. */
+    if (!ok && p.is_loop && flags->opt_symb) {
+        symb_abort(&p.symbc);
     }
-    if (symexp_live) {
+    if (p.symexp_live) {
         symexp_htab_clear();
         symexp_htab_delete();
     }
-    if (init) {
-        deleteCircuit(circ);
+    if (!ok) {
+        if (p.init) {
+            deleteCircuit(circ);
+        }
+    }
+    else if (!p.init) {
+        info->status = SIM_NO_CIRCUIT;
     }
     return info->status;
 }
